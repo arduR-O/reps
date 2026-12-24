@@ -54,6 +54,8 @@ import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.components.formatKgOneDecimal
 import com.cutstepssync.ui.screens.BodySyncScreen
 import com.cutstepssync.ui.screens.CalendarScreen
+import com.cutstepssync.ui.screens.CsvFormatGuideSheetContent
+import com.cutstepssync.ui.screens.CsvFormatTab
 import com.cutstepssync.ui.screens.DataBackupScreen
 import com.cutstepssync.ui.screens.ExerciseHistorySheetContent
 import com.cutstepssync.ui.screens.ExerciseSearchSheetContent
@@ -194,7 +196,7 @@ class ScreenScreenshotTest {
                     onSaveTemplate = { _, _, _, _ -> },
                     onSaveDateAsTemplate = { _, _, _ -> },
                     onDeleteTemplate = {},
-                    onLogSet = { _, _, _, _, _, _, _, _ -> },
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
                     onUpdateSet = {},
                     onDeleteSetWithUndo = {},
                     onOpenExerciseStats = {},
@@ -240,7 +242,7 @@ class ScreenScreenshotTest {
                     onSaveTemplate = { _, _, _, _ -> },
                     onSaveDateAsTemplate = { _, _, _ -> },
                     onDeleteTemplate = {},
-                    onLogSet = { _, _, _, _, _, _, _, _ -> },
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
                     onUpdateSet = {},
                     onDeleteSetWithUndo = {},
                     onOpenExerciseStats = {},
@@ -321,6 +323,118 @@ class ScreenScreenshotTest {
             }
         }
         composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/05_templates_sheet.png")
+    }
+
+    @Test
+    fun capture21_templatesActiveBannerDrag() {
+        composeRule.setContent {
+            RepsTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RepsColors.Surface)
+                        .padding(top = 16.dp),
+                ) {
+                    TemplatesSheetContent(
+                        templates = fixtureTemplates,
+                        canSaveToday = true,
+                        isToday = true,
+                        activeTemplateName = "Upper A",
+                        hasUnloggedExercises = true,
+                        hasAnyDayExercises = true,
+                        onSelectTemplate = {},
+                        onCreateNew = {},
+                        onEditTemplate = {},
+                        onDeleteTemplate = {},
+                        onSaveTodayAsTemplate = {},
+                    )
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/21_templates_active_banner_drag.png")
+    }
+
+    @Test
+    fun capture22_csvFormatGuide() {
+        composeRule.setContent {
+            RepsTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RepsColors.Surface)
+                        .padding(top = 16.dp),
+                ) {
+                    CsvFormatGuideSheetContent(
+                        initialTab = CsvFormatTab.TEMPLATES,
+                        onDismiss = {},
+                        onImportTab = {},
+                    )
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/22_csv_format_guide.png")
+    }
+
+    @Test
+    fun capture23_contextActionSheet() {
+        composeRule.setContent {
+            RepsTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RepsColors.Canvas),
+                ) {
+                    // Dimmed scrim simulating ModalBottomSheet over the active Log screen
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.56f)),
+                    )
+                    androidx.compose.material3.Surface(
+                        color = RepsColors.Surface,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                            topStart = 20.dp,
+                            topEnd = 20.dp,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            com.cutstepssync.ui.screens.SheetDragHandle()
+                            com.cutstepssync.ui.components.ContextActionSheetContent(
+                                title = "Flat Dumbbell Bench Press",
+                                subtitle = "Set 2 · 22.5 kg × 8  (Est. 1RM 28.5 kg)",
+                                actions = listOf(
+                                    com.cutstepssync.ui.components.ContextActionItem(
+                                        label = "Edit Set",
+                                        subtitle = "Change weight, reps, or note",
+                                        onClick = {},
+                                    ),
+                                    com.cutstepssync.ui.components.ContextActionItem(
+                                        label = "Add / Edit Note",
+                                        subtitle = "Attach a cue or note to this set",
+                                        onClick = {},
+                                    ),
+                                    com.cutstepssync.ui.components.ContextActionItem(
+                                        label = "Copy to Inputs",
+                                        subtitle = "Load 22.5 kg × 8 into the entry bar",
+                                        onClick = {},
+                                    ),
+                                    com.cutstepssync.ui.components.ContextActionItem(
+                                        label = "Delete Set",
+                                        destructive = true,
+                                        onClick = {},
+                                    ),
+                                ),
+                                onDismiss = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/23_context_action_sheet.png")
     }
 
     @Test
@@ -690,7 +804,7 @@ class ScreenScreenshotTest {
                     onSaveTemplate = { _, _, _, _ -> },
                     onSaveDateAsTemplate = { _, _, _ -> },
                     onDeleteTemplate = {},
-                    onLogSet = { _, _, _, _, _, _, _, _ -> },
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
                     onUpdateSet = {},
                     onDeleteSetWithUndo = {},
                     onOpenExerciseStats = {},

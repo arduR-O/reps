@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -42,7 +44,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +100,7 @@ fun DataBackupScreen(
 ) {
     var showWebhookDialog by remember { mutableStateOf(false) }
     var expandCsvDatasets by remember { mutableStateOf(false) }
+    var formatGuideTab by remember { mutableStateOf<CsvFormatTab?>(null) }
 
     val barWeight = persistedSyncState?.barbellWeightKg ?: 20.0
     val sleepTarget = persistedSyncState?.sleepTargetHours ?: 7.5
@@ -200,7 +207,7 @@ fun DataBackupScreen(
                         val webhookStatus = when {
                             webhookUrl.isBlank() -> "Not configured"
                             webhookUrl == WebhookClient.DEFAULT_ENDPOINT_URL &&
-                                webhookToken == WebhookClient.DEFAULT_TOKEN -> "Configured via local.properties"
+                                webhookToken == WebhookClient.DEFAULT_TOKEN -> "Configured (default)"
                             else -> "Custom endpoint configured"
                         }
                         Text(
@@ -217,14 +224,33 @@ fun DataBackupScreen(
 
             // Backup & Restore — safe Export primary, mutating Import/Restore secondary with explicit merge copy
             FlatCard {
-                Text(
-                    text = "Backup & Restore",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = RepsColors.TextPrimary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Backup & Restore",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RepsColors.TextPrimary,
+                    )
+                    TextButton(
+                        onClick = { formatGuideTab = CsvFormatTab.TEMPLATES },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = RepsIcons.HelpOutline,
+                            contentDescription = null,
+                            tint = RepsColors.Accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("CSV Format Guide", color = RepsColors.Accent, fontWeight = FontWeight.Medium)
+                    }
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "One ZIP with all datasets. Imports merge without deleting existing data.",
+                    text = "One ZIP with all datasets. Workouts & body merge; matching template names update.",
                     style = MaterialTheme.typography.bodySmall,
                     color = RepsColors.TextMuted,
                 )
@@ -388,6 +414,22 @@ fun DataBackupScreen(
         }
     }
 
+    if (formatGuideTab != null) {
+        CsvFormatGuideModalSheet(
+            initialTab = formatGuideTab!!,
+            onDismiss = { formatGuideTab = null },
+            onImportTab = { tab ->
+                when (tab) {
+                    CsvFormatTab.TEMPLATES -> onImportTemplatesCsv()
+                    CsvFormatTab.WORKOUTS -> onImportWorkoutsCsv()
+                    CsvFormatTab.EXERCISES -> onImportExercisesCsv()
+                    CsvFormatTab.BODY -> onImportBodyCsv()
+                    CsvFormatTab.CONFIG -> onImportConfigCsv()
+                }
+            },
+        )
+    }
+
     if (showWebhookDialog) {
         WebhookConfigDialog(
             initialUrl = webhookUrl,
@@ -543,6 +585,7 @@ private fun WebhookConfigDialog(
     var url by remember { mutableStateOf(initialUrl) }
     var token by remember { mutableStateOf(initialToken) }
     var showToken by remember { mutableStateOf(false) }
+    val tokenFocus = remember { FocusRequester() }
 
     val parsedUrl = url.trim().toHttpUrlOrNull()
     val host = parsedUrl?.host?.lowercase(Locale.ROOT).orEmpty()
@@ -554,28 +597,51 @@ private fun WebhookConfigDialog(
     val urlValid = parsedUrl != null && parsedUrl.isHttps && host.contains('.') && !isIpOrLocal
     val tokenValid = token.trim().isNotEmpty()
     val valid = urlValid && tokenValid
+    val validationHint = when {
+        url.isNotBlank() && !urlValid -> "Enter a public https:// domain URL (localhost and IP addresses are blocked)."
+        url.isNotBlank() && !tokenValid -> "Enter the bearer token expected by your endpoint."
+        else -> null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = RepsColors.Surface,
         title = { Text("Sync Webhook") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
                     label = { Text("HTTPS Endpoint URL") },
-                    isError = !urlValid,
+                    placeholder = { Text("https://script.google.com/macros/s/.../exec") },
+                    isError = url.isNotBlank() && !urlValid,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { tokenFocus.requestFocus() },
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = token,
                     onValueChange = { token = it },
                     label = { Text("Token") },
-                    isError = !tokenValid,
+                    isError = url.isNotBlank() && !tokenValid,
                     singleLine = true,
                     visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (valid) onSave(url.trim(), token.trim()) },
+                    ),
                     trailingIcon = {
                         IconButton(onClick = { showToken = !showToken }) {
                             Icon(
@@ -585,8 +651,17 @@ private fun WebhookConfigDialog(
                             )
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(tokenFocus),
                 )
+                if (validationHint != null) {
+                    Text(
+                        text = validationHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RepsColors.Alert,
+                    )
+                }
             }
         },
         confirmButton = {

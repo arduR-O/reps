@@ -1,8 +1,11 @@
 package com.cutstepssync.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +18,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,12 +31,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -62,7 +70,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -80,12 +93,18 @@ import com.cutstepssync.domain.analytics.SessionTonnageSummary
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
 import com.cutstepssync.ui.QueuedExerciseSlot
 import com.cutstepssync.ui.components.BarbellPlateVisual
+import com.cutstepssync.ui.components.ContextActionItem
+import com.cutstepssync.ui.components.ContextActionSheet
+import com.cutstepssync.ui.components.DragHandleButton
 import com.cutstepssync.ui.components.FlatPrTag
 import com.cutstepssync.ui.components.LabeledNumericBox
 import com.cutstepssync.ui.components.TabularText
+import com.cutstepssync.ui.components.clearFocusOnTap
 import com.cutstepssync.ui.components.formatDistanceCompact
 import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.components.formatKgOneDecimal
+import com.cutstepssync.ui.components.rememberVerticalReorderState
+import com.cutstepssync.ui.components.verticalReorderItem
 import com.cutstepssync.ui.theme.MuscleGroupColors
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
@@ -97,11 +116,11 @@ import java.util.Locale
 private const val DEFAULT_TEMPLATE_COLOR = "#F5A623"
 
 @Composable
-private fun SheetDragHandle() {
+internal fun SheetDragHandle() {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 6.dp),
+            .padding(top = 10.dp, bottom = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -120,37 +139,58 @@ fun TemplatesModalSheet(
     templates: List<TemplateWithExercises>,
     canSaveToday: Boolean,
     isToday: Boolean = true,
+    activeTemplateName: String? = null,
+    hasUnloggedExercises: Boolean = false,
+    hasAnyDayExercises: Boolean = canSaveToday,
     onDismiss: () -> Unit,
     onSelectTemplate: (TemplateWithExercises) -> Unit,
     onCreateNew: () -> Unit,
     onEditTemplate: (TemplateWithExercises) -> Unit,
+    onDuplicateTemplate: (TemplateWithExercises) -> Unit = {},
     onDeleteTemplate: (TemplateEntity) -> Unit,
+    onReorderTemplates: (List<Long>) -> Unit = {},
+    onClearDayPlan: () -> Unit = {},
     onSaveTodayAsTemplate: () -> Unit,
     onImportTemplatesCsv: () -> Unit = {},
     onExportTemplatesCsv: () -> Unit = {},
+    onOpenCsvFormatGuide: () -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isDragging by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !isDragging },
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { SheetDragHandle() },
         containerColor = RepsColors.Surface,
     ) {
         TemplatesSheetContent(
             templates = templates,
             canSaveToday = canSaveToday,
             isToday = isToday,
+            activeTemplateName = activeTemplateName,
+            hasUnloggedExercises = hasUnloggedExercises,
+            hasAnyDayExercises = hasAnyDayExercises,
             onDismiss = onDismiss,
             onSelectTemplate = onSelectTemplate,
             onCreateNew = onCreateNew,
             onEditTemplate = onEditTemplate,
+            onDuplicateTemplate = onDuplicateTemplate,
             onDeleteTemplate = onDeleteTemplate,
+            onReorderTemplates = onReorderTemplates,
+            onClearDayPlan = onClearDayPlan,
             onSaveTodayAsTemplate = onSaveTodayAsTemplate,
             onImportTemplatesCsv = onImportTemplatesCsv,
             onExportTemplatesCsv = onExportTemplatesCsv,
+            onOpenCsvFormatGuide = onOpenCsvFormatGuide,
+            onDraggingChange = { isDragging = it },
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TemplatesSheetContent(
     templates: List<TemplateWithExercises>,
@@ -162,23 +202,92 @@ fun TemplatesSheetContent(
     onSaveTodayAsTemplate: () -> Unit,
     modifier: Modifier = Modifier,
     isToday: Boolean = true,
+    activeTemplateName: String? = null,
+    hasUnloggedExercises: Boolean = false,
+    hasAnyDayExercises: Boolean = canSaveToday,
     onDismiss: () -> Unit = {},
+    onDuplicateTemplate: (TemplateWithExercises) -> Unit = {},
+    onReorderTemplates: (List<Long>) -> Unit = {},
+    onClearDayPlan: () -> Unit = {},
     onImportTemplatesCsv: () -> Unit = {},
     onExportTemplatesCsv: () -> Unit = {},
+    onOpenCsvFormatGuide: () -> Unit = {},
+    onDraggingChange: (Boolean) -> Unit = {},
 ) {
     val shortDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+    val haptic = LocalHapticFeedback.current
     var templatePendingDelete by remember { mutableStateOf<TemplateEntity?>(null) }
+    var contextTemplate by remember { mutableStateOf<TemplateWithExercises?>(null) }
+    var confirmClearPlan by remember { mutableStateOf(false) }
     var headerMenuExpanded by remember { mutableStateOf(false) }
+    val expandedTemplateIds = remember { mutableStateListOf<Long>() }
+
+    // Local working copy during active drag so cards move smoothly at 120Hz before persisting to Room.
+    val orderedTemplates = remember { mutableStateListOf<TemplateWithExercises>().apply { addAll(templates) } }
+    val listState = rememberLazyListState()
+    var reorderCommitted by remember { mutableStateOf(false) }
+    var pendingPersistedOrder by remember { mutableStateOf<List<Long>?>(null) }
+    val reorderState = rememberVerticalReorderState(
+        lazyListState = listState,
+        onDragEnd = {
+            if (reorderCommitted) {
+                reorderCommitted = false
+                val committedIds = orderedTemplates.map { it.template.id }
+                pendingPersistedOrder = committedIds
+                onReorderTemplates(committedIds)
+            }
+        },
+        onMove = { fromKey, toKey ->
+            val fromIdx = orderedTemplates.indexOfFirst { it.template.id == fromKey }
+            val toIdx = orderedTemplates.indexOfFirst { it.template.id == toKey }
+            if (fromIdx in orderedTemplates.indices && toIdx in orderedTemplates.indices && fromIdx != toIdx) {
+                val moved = orderedTemplates.removeAt(fromIdx)
+                orderedTemplates.add(toIdx, moved)
+                reorderCommitted = true
+            }
+        },
+    )
+
+    LaunchedEffect(reorderState.isDragging) {
+        onDraggingChange(reorderState.isDragging)
+    }
+
+    LaunchedEffect(pendingPersistedOrder) {
+        if (pendingPersistedOrder != null) {
+            kotlinx.coroutines.delay(800L)
+            pendingPersistedOrder = null
+        }
+    }
+
+    LaunchedEffect(templates, reorderState.isDragging, pendingPersistedOrder) {
+        if (reorderState.isDragging) return@LaunchedEffect
+        val pending = pendingPersistedOrder
+        val incomingIds = templates.map { it.template.id }
+        if (pending != null) {
+            if (incomingIds == pending) {
+                pendingPersistedOrder = null
+                orderedTemplates.clear()
+                orderedTemplates.addAll(templates)
+            } else if (templates.size != orderedTemplates.size) {
+                // External insert/delete arrived while awaiting reorder write; resync.
+                pendingPersistedOrder = null
+                orderedTemplates.clear()
+                orderedTemplates.addAll(templates)
+            }
+            return@LaunchedEffect
+        }
+        orderedTemplates.clear()
+        orderedTemplates.addAll(templates)
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
+            .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SheetDragHandle()
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -199,7 +308,7 @@ fun TemplatesSheetContent(
                 Box {
                     IconButton(
                         onClick = { headerMenuExpanded = true },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
@@ -227,11 +336,18 @@ fun TemplatesSheetContent(
                                 onExportTemplatesCsv()
                             },
                         )
+                        DropdownMenuItem(
+                            text = { Text("CSV Format Guide") },
+                            onClick = {
+                                headerMenuExpanded = false
+                                onOpenCsvFormatGuide()
+                            },
+                        )
                     }
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -242,7 +358,59 @@ fun TemplatesSheetContent(
             }
         }
 
-        if (templates.isEmpty()) {
+        // Active template / queued plan banner with 1-tap Clear right inside Templates
+        if (activeTemplateName != null || hasUnloggedExercises) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(RepsColors.Canvas)
+                    .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (activeTemplateName != null) {
+                            "Loaded: $activeTemplateName"
+                        } else {
+                            if (isToday) "Active Today's Plan" else "Active Day Plan"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = RepsColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Logged sets stay saved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RepsColors.TextMuted,
+                    )
+                }
+                if (hasUnloggedExercises || activeTemplateName != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(RepsColors.Surface)
+                            .border(1.dp, RepsColors.Alert.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .clickable { confirmClearPlan = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Clear Plan",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = RepsColors.Alert,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (orderedTemplates.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -259,14 +427,19 @@ fun TemplatesSheetContent(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(templates, key = { it.template.id }) { tpl ->
+                items(orderedTemplates, key = { it.template.id }) { tpl ->
                     val ordered = tpl.orderedItems
                     var menuExpanded by remember(tpl.template.id) { mutableStateOf(false) }
+                    val isDraggingThis = reorderState.draggingKey == tpl.template.id
+                    val isCurrentlyLoaded = activeTemplateName != null &&
+                        activeTemplateName.equals(tpl.template.name, ignoreCase = true)
+                    val isExpanded = tpl.template.id in expandedTemplateIds
                     val lastUsedFormatted = tpl.template.lastUsedDate?.let { raw ->
                         runCatching { LocalDate.parse(raw).format(shortDateFmt) }.getOrDefault(raw)
                     }
@@ -274,32 +447,61 @@ fun TemplatesSheetContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                            .verticalReorderItem(reorderState, tpl.template.id)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(RepsColors.Canvas)
-                            .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
-                            .clickable { onSelectTemplate(tpl) }
-                            .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
+                            .background(if (isDraggingThis) RepsColors.SurfaceRaised else RepsColors.Canvas)
+                            .border(
+                                width = 1.dp,
+                                color = when {
+                                    isDraggingThis -> RepsColors.Accent
+                                    isCurrentlyLoaded -> RepsColors.Accent.copy(alpha = 0.55f)
+                                    else -> RepsColors.Border
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .combinedClickable(
+                                onClick = { onSelectTemplate(tpl) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextTemplate = tpl
+                                },
+                            )
+                            .padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        // Top row: full-width template title + isolated overflow menu (Delete safely out of reach)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 34.dp),
+                                .heightIn(min = 44.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
+                            DragHandleButton(
+                                state = reorderState,
+                                itemKey = tpl.template.id,
+                                contentDescription = "Drag to reorder ${tpl.template.name}",
+                            )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text(
-                                    text = tpl.template.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = RepsColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = tpl.template.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = RepsColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isCurrentlyLoaded) {
+                                        FlatPrTag(label = "Active")
+                                    }
+                                }
                                 val countText = if (ordered.size == 1) "1 exercise" else "${ordered.size} exercises"
                                 TabularText(
                                     text = countText + (lastUsedFormatted?.let { " · Last used $it" } ?: ""),
@@ -310,13 +512,13 @@ fun TemplatesSheetContent(
                             Box {
                                 IconButton(
                                     onClick = { menuExpanded = true },
-                                    modifier = Modifier.size(34.dp),
+                                    modifier = Modifier.size(44.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.MoreVert,
                                         contentDescription = "Template actions",
                                         tint = RepsColors.TextSecondary,
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                                 DropdownMenu(
@@ -332,6 +534,13 @@ fun TemplatesSheetContent(
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("Duplicate") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onDuplicateTemplate(tpl)
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Delete", color = RepsColors.Alert) },
                                         onClick = {
                                             menuExpanded = false
@@ -343,11 +552,19 @@ fun TemplatesSheetContent(
                         }
 
                         if (ordered.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            HorizontalDivider(
+                                color = RepsColors.Border,
+                                thickness = 1.dp,
+                                modifier = Modifier.padding(start = 10.dp),
+                            )
                             Spacer(modifier = Modifier.height(6.dp))
-                            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                ordered.take(5).forEach { item ->
+                            val shownItems = if (isExpanded) ordered else ordered.take(5)
+                            Column(
+                                modifier = Modifier.padding(start = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                shownItems.forEach { item ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -356,7 +573,7 @@ fun TemplatesSheetContent(
                                         Text(
                                             text = item.exercise.name,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = RepsColors.TextSecondary,
+                                            color = RepsColors.TextPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
@@ -364,35 +581,47 @@ fun TemplatesSheetContent(
                                         Spacer(modifier = Modifier.width(10.dp))
                                         TabularText(
                                             text = item.templateExercise.formatTargetScheme(item.exercise.type),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = RepsColors.TextMuted,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = RepsColors.Accent,
                                         )
                                     }
                                 }
                                 if (ordered.size > 5) {
                                     Text(
-                                        text = "+${ordered.size - 5} more",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = RepsColors.TextMuted,
+                                        text = if (isExpanded) "Show less" else "Show all ${ordered.size} exercises",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RepsColors.TextSecondary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable {
+                                                if (isExpanded) {
+                                                    expandedTemplateIds.remove(tpl.template.id)
+                                                } else {
+                                                    expandedTemplateIds.add(tpl.template.id)
+                                                }
+                                            }
+                                            .padding(vertical = 4.dp),
                                     )
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 36.dp)
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(RepsColors.Surface)
                                     .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
                                     .clickable { onEditTemplate(tpl) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -404,16 +633,20 @@ fun TemplatesSheetContent(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 36.dp)
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(RepsColors.AccentSubtle)
                                     .border(1.dp, RepsColors.Accent.copy(alpha = 0.75f), RoundedCornerShape(6.dp))
                                     .clickable { onSelectTemplate(tpl) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "Load",
+                                    text = when {
+                                        isCurrentlyLoaded -> "Reload"
+                                        hasAnyDayExercises -> "Switch / Add"
+                                        else -> "Load"
+                                    },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = RepsColors.Accent,
                                 )
@@ -430,13 +663,72 @@ fun TemplatesSheetContent(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .height(48.dp),
             ) {
                 Icon(RepsIcons.BookmarkAdd, contentDescription = null, tint = RepsColors.TextSecondary, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(if (isToday) "Save Today as Template" else "Save Day as Template", color = RepsColors.TextPrimary)
             }
         }
+    }
+
+    contextTemplate?.let { tpl ->
+        ContextActionSheet(
+            title = tpl.template.name,
+            subtitle = if (tpl.orderedItems.size == 1) "1 exercise" else "${tpl.orderedItems.size} exercises",
+            onDismiss = { contextTemplate = null },
+            actions = listOf(
+                ContextActionItem(
+                    label = if (hasAnyDayExercises) "Switch / Append Template" else "Load Template",
+                    icon = RepsIcons.Layers,
+                    onClick = { onSelectTemplate(tpl) },
+                ),
+                ContextActionItem(
+                    label = "Edit Template",
+                    icon = Icons.Rounded.Edit,
+                    onClick = { onEditTemplate(tpl) },
+                ),
+                ContextActionItem(
+                    label = "Duplicate Template",
+                    icon = RepsIcons.ContentCopy,
+                    onClick = { onDuplicateTemplate(tpl) },
+                ),
+                ContextActionItem(
+                    label = "Delete Template",
+                    icon = Icons.Rounded.Delete,
+                    destructive = true,
+                    onClick = { templatePendingDelete = tpl.template },
+                ),
+            ),
+        )
+    }
+
+    if (confirmClearPlan) {
+        AlertDialog(
+            onDismissRequest = { confirmClearPlan = false },
+            containerColor = RepsColors.Surface,
+            title = { Text("Clear loaded template?") },
+            text = {
+                Text(
+                    text = "Removes all unlogged exercises from this day. Sets you already logged are kept.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RepsColors.TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearPlan = false
+                        onClearDayPlan()
+                    },
+                ) {
+                    Text("Clear", color = RepsColors.Alert)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearPlan = false }) { Text("Cancel") }
+            },
+        )
     }
 
     templatePendingDelete?.let { target ->
@@ -488,6 +780,13 @@ private data class BuilderDraftItem(
         get() = maxRepsText.isBlank() || (parsedMaxReps != null && (parsedMinReps == null || parsedMaxReps!! >= parsedMinReps!!))
     val isValid: Boolean
         get() = parsedSets != null && (!usesReps || (parsedMinReps != null && maxValid))
+    val validationHint: String?
+        get() = when {
+            parsedSets == null -> "Sets must be between 1 and 20."
+            usesReps && parsedMinReps == null -> "Min reps must be between 1 and 100."
+            usesReps && !maxValid -> "Max reps must be >= min reps (or blank)."
+            else -> null
+        }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -496,23 +795,31 @@ fun TemplateBuilderModalSheet(
     existing: TemplateWithExercises?,
     exercises: List<ExerciseEntity>,
     allSets: List<WorkoutSetWithExercise> = emptyList(),
+    existingTemplateNames: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onCreateExercise: (String, String, ExerciseType, (ExerciseEntity) -> Unit) -> Unit,
     onSave: (Long, String, String, List<TemplateExerciseEntity>) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isDragging by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !isDragging },
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { SheetDragHandle() },
         containerColor = RepsColors.Surface,
     ) {
         TemplateBuilderSheetContent(
             existing = existing,
             exercises = exercises,
             allSets = allSets,
+            existingTemplateNames = existingTemplateNames,
             onDismiss = onDismiss,
             onCreateExercise = onCreateExercise,
             onSave = onSave,
+            onDraggingChange = { isDragging = it },
         )
     }
 }
@@ -525,8 +832,11 @@ fun TemplateBuilderSheetContent(
     onSave: (Long, String, String, List<TemplateExerciseEntity>) -> Unit,
     modifier: Modifier = Modifier,
     allSets: List<WorkoutSetWithExercise> = emptyList(),
+    existingTemplateNames: List<String> = emptyList(),
     onDismiss: () -> Unit = {},
+    onDraggingChange: (Boolean) -> Unit = {},
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     var name by remember { mutableStateOf(existing?.template?.name.orEmpty()) }
     val draftItems = remember {
         mutableStateListOf<BuilderDraftItem>().apply {
@@ -543,17 +853,39 @@ fun TemplateBuilderSheetContent(
         }
     }
     var showAddPicker by remember { mutableStateOf(false) }
-    val allItemsValid = draftItems.isNotEmpty() && draftItems.all { it.isValid }
+
+    val listState = rememberLazyListState()
+    val reorderState = rememberVerticalReorderState(listState) { fromKey, toKey ->
+        val fromIdx = draftItems.indexOfFirst { it.exercise.id == fromKey }
+        val toIdx = draftItems.indexOfFirst { it.exercise.id == toKey }
+        if (fromIdx in draftItems.indices && toIdx in draftItems.indices && fromIdx != toIdx) {
+            val moved = draftItems.removeAt(fromIdx)
+            draftItems.add(toIdx, moved)
+        }
+    }
+    LaunchedEffect(reorderState.isDragging) {
+        onDraggingChange(reorderState.isDragging)
+    }
+
+    val trimmedName = name.trim()
+    val duplicateName = trimmedName.isNotEmpty() && existingTemplateNames.any { existingName ->
+        existingName.equals(trimmedName, ignoreCase = true) &&
+            !existingName.equals(existing?.template?.name.orEmpty(), ignoreCase = true)
+    }
+    val firstInvalidHint = draftItems.firstNotNullOfOrNull { it.validationHint }
+    val allItemsValid = draftItems.isNotEmpty() && firstInvalidHint == null
+    val canSave = trimmedName.isNotEmpty() && !duplicateName && allItemsValid
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .clearFocusOnTap()
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
+            .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SheetDragHandle()
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -566,7 +898,7 @@ fun TemplateBuilderSheetContent(
             )
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -580,10 +912,20 @@ fun TemplateBuilderSheetContent(
             value = name,
             onValueChange = { name = it },
             label = { Text("Template Name") },
+            isError = duplicateName,
             singleLine = true,
             shape = RoundedCornerShape(8.dp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
             modifier = Modifier.fillMaxWidth(),
         )
+        if (duplicateName) {
+            Text(
+                text = "A template named \"$trimmedName\" already exists.",
+                style = MaterialTheme.typography.bodySmall,
+                color = RepsColors.Alert,
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -601,20 +943,30 @@ fun TemplateBuilderSheetContent(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
-                .heightIn(max = 360.dp),
+                .weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(draftItems, key = { _, item -> item.exercise.id }) { idx, item ->
+                val isDraggingThis = reorderState.draggingKey == item.exercise.id
+                val minFocus = remember(item.exercise.id) { FocusRequester() }
+                val maxFocus = remember(item.exercise.id) { FocusRequester() }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                        .verticalReorderItem(reorderState, item.exercise.id)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(RepsColors.Canvas)
-                        .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
-                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
+                        .background(if (isDraggingThis) RepsColors.SurfaceRaised else RepsColors.Canvas)
+                        .border(
+                            width = 1.dp,
+                            color = if (isDraggingThis) RepsColors.Accent else RepsColors.Border,
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
@@ -622,6 +974,11 @@ fun TemplateBuilderSheetContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        DragHandleButton(
+                            state = reorderState,
+                            itemKey = item.exercise.id,
+                            contentDescription = "Drag to reorder ${item.exercise.name}",
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.exercise.name,
@@ -636,60 +993,24 @@ fun TemplateBuilderSheetContent(
                                 color = RepsColors.TextMuted,
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    if (idx > 0) {
-                                        val moved = draftItems.removeAt(idx)
-                                        draftItems.add(idx - 1, moved)
-                                    }
-                                },
-                                enabled = idx > 0,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    RepsIcons.ArrowUpward,
-                                    contentDescription = "Move up",
-                                    tint = if (idx > 0) RepsColors.TextSecondary else RepsColors.BorderStrong,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (idx < draftItems.lastIndex) {
-                                        val moved = draftItems.removeAt(idx)
-                                        draftItems.add(idx + 1, moved)
-                                    }
-                                },
-                                enabled = idx < draftItems.lastIndex,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    RepsIcons.ArrowDownward,
-                                    contentDescription = "Move down",
-                                    tint = if (idx < draftItems.lastIndex) RepsColors.TextSecondary else RepsColors.BorderStrong,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            IconButton(
-                                onClick = { draftItems.removeAt(idx) },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Delete,
-                                    contentDescription = "Remove ${item.exercise.name}",
-                                    tint = RepsColors.Alert,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            onClick = { draftItems.removeAt(idx) },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = "Remove ${item.exercise.name}",
+                                tint = RepsColors.Alert,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(end = 6.dp),
+                            .padding(start = 8.dp, end = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         LabeledNumericBox(
@@ -699,7 +1020,14 @@ fun TemplateBuilderSheetContent(
                                 draftItems[idx] = item.copy(setsText = next.filter { it.isDigit() }.take(2))
                             },
                             isError = item.parsedSets == null,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = if (item.usesReps) ImeAction.Next else ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { minFocus.requestFocus() },
+                                onDone = { keyboardController?.hide() },
+                            ),
                             modifier = Modifier.weight(1f),
                         )
                         if (item.usesReps) {
@@ -710,7 +1038,14 @@ fun TemplateBuilderSheetContent(
                                     draftItems[idx] = item.copy(minRepsText = next.filter { it.isDigit() }.take(3))
                                 },
                                 isError = item.parsedMinReps == null,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { maxFocus.requestFocus() },
+                                ),
+                                focusRequester = minFocus,
                                 modifier = Modifier.weight(1f),
                             )
                             LabeledNumericBox(
@@ -721,10 +1056,25 @@ fun TemplateBuilderSheetContent(
                                 },
                                 placeholder = "—",
                                 isError = !item.maxValid,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { keyboardController?.hide() },
+                                ),
+                                focusRequester = maxFocus,
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                    }
+                    item.validationHint?.let { hint ->
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RepsColors.Alert,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
                     }
                 }
             }
@@ -748,12 +1098,12 @@ fun TemplateBuilderSheetContent(
                 }
                 onSave(
                     existing?.template?.id ?: 0L,
-                    name.trim(),
+                    trimmedName,
                     existing?.template?.accentColorHex ?: DEFAULT_TEMPLATE_COLOR,
                     entities,
                 )
             },
-            enabled = name.isNotBlank() && allItemsValid,
+            enabled = canSave,
             shape = RoundedCornerShape(8.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = RepsColors.Accent,
@@ -934,34 +1284,67 @@ fun ReplaceLoggedExerciseDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DayQueueManagerModalSheet(
     entries: List<Pair<ExerciseEntity, QueuedExerciseSlot>>,
     loggedCountsByExerciseId: Map<Long, Int>,
     isToday: Boolean = true,
     onDismiss: () -> Unit,
-    onMove: (Int, Int) -> Unit,
+    onMove: (Int, Int) -> Unit = { _, _ -> },
+    onMoveByIds: ((Long, Long) -> Unit)? = null,
     onReplace: (ExerciseEntity) -> Unit,
     onRemove: (Long) -> Unit,
+    onRemoveWithSets: ((ExerciseEntity) -> Unit)? = null,
+    inlineUndoLabel: String? = null,
+    onInlineUndo: (() -> Unit)? = null,
     onClearUnlogged: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
     var confirmClear by remember { mutableStateOf(false) }
+    var pendingDeleteWithSets by remember { mutableStateOf<Pair<ExerciseEntity, Int>?>(null) }
+    var contextEntry by remember { mutableStateOf<Pair<ExerciseEntity, Int>?>(null) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(entries.isEmpty(), inlineUndoLabel) {
+        if (entries.isEmpty() && inlineUndoLabel == null) {
+            onDismiss()
+        }
+    }
+
+    val reorderState = rememberVerticalReorderState(listState) { fromKey, toKey ->
+        val fromId = fromKey as? Long ?: return@rememberVerticalReorderState
+        val toId = toKey as? Long ?: return@rememberVerticalReorderState
+        if (onMoveByIds != null) {
+            onMoveByIds(fromId, toId)
+        } else {
+            val fromIdx = entries.indexOfFirst { it.first.id == fromId }
+            val toIdx = entries.indexOfFirst { it.first.id == toId }
+            if (fromIdx in entries.indices && toIdx in entries.indices && fromIdx != toIdx) {
+                onMove(fromIdx, toIdx)
+            }
+        }
+    }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !reorderState.isDragging },
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { SheetDragHandle() },
         containerColor = RepsColors.Surface,
     ) {
         val hasUnlogged = entries.any { (ex, _) -> (loggedCountsByExerciseId[ex.id] ?: 0) == 0 }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SheetDragHandle()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -972,7 +1355,7 @@ fun DayQueueManagerModalSheet(
                     style = MaterialTheme.typography.headlineSmall,
                     color = RepsColors.TextPrimary,
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Close queue manager",
@@ -981,15 +1364,41 @@ fun DayQueueManagerModalSheet(
                 }
             }
 
+            if (inlineUndoLabel != null && onInlineUndo != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(RepsColors.SurfaceRaised)
+                        .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = inlineUndoLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RepsColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onInlineUndo) {
+                        Text("Undo", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .heightIn(max = 380.dp),
+                    .weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(entries, key = { _, (ex, _) -> ex.id }) { idx, (ex, slot) ->
+                itemsIndexed(entries, key = { _, (ex, _) -> ex.id }) { _, (ex, slot) ->
                     val logged = loggedCountsByExerciseId[ex.id] ?: 0
+                    val isDraggingThis = reorderState.draggingKey == ex.id
                     val subtitle = listOfNotNull(
                         slot.formatTargetScheme(ex.type),
                         if (logged > 0) "$logged logged" else null,
@@ -998,13 +1407,31 @@ fun DayQueueManagerModalSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                            .verticalReorderItem(reorderState, ex.id)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(RepsColors.Canvas)
-                            .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
-                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            .background(if (isDraggingThis) RepsColors.SurfaceRaised else RepsColors.Canvas)
+                            .border(
+                                width = 1.dp,
+                                color = if (isDraggingThis) RepsColors.Accent else RepsColors.Border,
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextEntry = ex to logged
+                                },
+                            )
+                            .padding(start = 2.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        DragHandleButton(
+                            state = reorderState,
+                            itemKey = ex.id,
+                            contentDescription = "Drag to reorder ${ex.name}",
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = ex.name,
@@ -1016,58 +1443,39 @@ fun DayQueueManagerModalSheet(
                             TabularText(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = RepsColors.TextMuted,
+                                color = if (slot.formatTargetScheme(ex.type) != null) RepsColors.Accent else RepsColors.TextMuted,
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = { onReplace(ex) },
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     imageVector = RepsIcons.SwapHoriz,
                                     contentDescription = "Replace ${ex.name}",
                                     tint = RepsColors.Accent,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             IconButton(
-                                onClick = { if (idx > 0) onMove(idx, idx - 1) },
-                                enabled = idx > 0,
-                                modifier = Modifier.size(38.dp),
+                                onClick = {
+                                    if (logged > 0 && onRemoveWithSets != null) {
+                                        pendingDeleteWithSets = ex to logged
+                                    } else if (logged == 0) {
+                                        onRemove(ex.id)
+                                    }
+                                },
+                                enabled = logged == 0 || onRemoveWithSets != null,
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
-                                    RepsIcons.ArrowUpward,
-                                    contentDescription = "Move up",
-                                    tint = if (idx > 0) RepsColors.TextSecondary else RepsColors.BorderStrong,
-                                    modifier = Modifier.size(18.dp),
+                                    Icons.Rounded.Delete,
+                                    contentDescription = "Remove ${ex.name}",
+                                    tint = if (logged == 0 || onRemoveWithSets != null) RepsColors.Alert else RepsColors.BorderStrong,
+                                    modifier = Modifier.size(20.dp),
                                 )
-                            }
-                            IconButton(
-                                onClick = { if (idx < entries.lastIndex) onMove(idx, idx + 1) },
-                                enabled = idx < entries.lastIndex,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Icon(
-                                    RepsIcons.ArrowDownward,
-                                    contentDescription = "Move down",
-                                    tint = if (idx < entries.lastIndex) RepsColors.TextSecondary else RepsColors.BorderStrong,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            if (logged == 0) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                IconButton(
-                                    onClick = { onRemove(ex.id) },
-                                    modifier = Modifier.size(38.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Delete,
-                                        contentDescription = "Remove ${ex.name}",
-                                        tint = RepsColors.Alert,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
                             }
                         }
                     }
@@ -1080,12 +1488,77 @@ fun DayQueueManagerModalSheet(
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp),
+                        .height(48.dp),
                 ) {
                     Text("Clear Unlogged Exercises", color = RepsColors.Alert)
                 }
             }
         }
+    }
+
+    contextEntry?.let { (ex, logged) ->
+        ContextActionSheet(
+            title = ex.name,
+            subtitle = if (logged > 0) "$logged sets logged" else ex.category,
+            onDismiss = { contextEntry = null },
+            actions = buildList {
+                add(
+                    ContextActionItem(
+                        label = "Replace Exercise",
+                        icon = RepsIcons.SwapHoriz,
+                        onClick = { onReplace(ex) },
+                    ),
+                )
+                if (logged == 0) {
+                    add(
+                        ContextActionItem(
+                            label = "Remove from Day",
+                            icon = Icons.Rounded.Delete,
+                            destructive = true,
+                            onClick = { onRemove(ex.id) },
+                        ),
+                    )
+                } else if (onRemoveWithSets != null) {
+                    add(
+                        ContextActionItem(
+                            label = "Remove Exercise & $logged Sets",
+                            icon = Icons.Rounded.Delete,
+                            destructive = true,
+                            onClick = { pendingDeleteWithSets = ex to logged },
+                        ),
+                    )
+                }
+            },
+        )
+    }
+
+    pendingDeleteWithSets?.let { (ex, count) ->
+        val setWord = if (count == 1) "1 logged set" else "$count logged sets"
+        AlertDialog(
+            onDismissRequest = { pendingDeleteWithSets = null },
+            containerColor = RepsColors.Surface,
+            title = { Text("Remove ${ex.name}?") },
+            text = {
+                Text(
+                    text = "Deletes $setWord on this day and removes ${ex.name} from the queue. You can undo right after.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RepsColors.TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteWithSets = null
+                        onRemoveWithSets?.invoke(ex)
+                    },
+                ) {
+                    Text("Remove", color = RepsColors.Alert)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteWithSets = null }) { Text("Cancel") }
+            },
+        )
     }
 
     if (confirmClear) {
@@ -1138,6 +1611,10 @@ fun SaveTodayTemplateDialog(
                     onValueChange = { name = it },
                     label = { Text("Template Name") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (trimmed.isNotEmpty()) onConfirm(trimmed, DEFAULT_TEMPLATE_COLOR) },
+                    ),
                 )
                 if (matchesExisting) {
                     Text(
@@ -1166,23 +1643,34 @@ fun SaveTodayTemplateDialog(
 fun EditExerciseDialog(
     exercise: ExerciseEntity,
     onDismiss: () -> Unit,
-    onSave: (String, String, ExerciseType) -> Unit,
+    onSave: (name: String, category: String, type: ExerciseType, notes: String) -> Unit,
 ) {
     var name by remember(exercise.id) { mutableStateOf(exercise.name) }
     var category by remember(exercise.id) { mutableStateOf(exercise.category) }
     var type by remember(exercise.id) { mutableStateOf(exercise.type) }
+    var notes by remember(exercise.id) { mutableStateOf(exercise.notes) }
+    val allCategories = remember(exercise.category) {
+        (MuscleGroupColors.StandardCategories + listOf("Other", exercise.category))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = RepsColors.Surface,
         title = { Text("Edit Exercise") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Exercise Name") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("Muscle Group", style = MaterialTheme.typography.labelMedium, color = RepsColors.TextSecondary)
@@ -1190,7 +1678,7 @@ fun EditExerciseDialog(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    MuscleGroupColors.StandardCategories.forEach { cat ->
+                    allCategories.forEach { cat ->
                         FlatFilterChip(
                             label = cat,
                             selected = category.equals(cat, ignoreCase = true),
@@ -1216,12 +1704,20 @@ fun EditExerciseDialog(
                         )
                     }
                 }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Form Cue / Notes") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
         confirmButton = {
             TextButton(
                 enabled = name.isNotBlank(),
-                onClick = { onSave(name.trim(), category, type) },
+                onClick = { onSave(name.trim(), category, type, notes.trim()) },
             ) {
                 Text("Save", color = if (name.isNotBlank()) RepsColors.Accent else RepsColors.TextMuted)
             }
@@ -1237,6 +1733,7 @@ fun EditExerciseDialog(
 fun ExerciseSearchModalSheet(
     exercises: List<ExerciseEntity>,
     allSets: List<WorkoutSetWithExercise>,
+    allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
     todayExerciseIds: Set<Long> = emptySet(),
     replacingExerciseName: String? = null,
     initialCategory: String? = null,
@@ -1244,16 +1741,21 @@ fun ExerciseSearchModalSheet(
     onDismiss: () -> Unit,
     onSelectExercise: (ExerciseEntity) -> Unit,
     onCreateExercise: (String, String, ExerciseType) -> Unit,
+    onEditExercise: ((Long, String, String, ExerciseType, String) -> Unit)? = null,
+    onSetExerciseArchived: ((Long, Boolean) -> Unit)? = null,
+    onDeleteUnusedExercise: ((Long) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { SheetDragHandle() },
         containerColor = RepsColors.Surface,
     ) {
         ExerciseSearchSheetContent(
             exercises = exercises,
             allSets = allSets,
+            allExercisesIncludingArchived = allExercisesIncludingArchived,
             todayExerciseIds = todayExerciseIds,
             replacingExerciseName = replacingExerciseName,
             initialCategory = initialCategory,
@@ -1261,6 +1763,9 @@ fun ExerciseSearchModalSheet(
             onDismiss = onDismiss,
             onSelectExercise = onSelectExercise,
             onCreateExercise = onCreateExercise,
+            onEditExercise = onEditExercise,
+            onSetExerciseArchived = onSetExerciseArchived,
+            onDeleteUnusedExercise = onDeleteUnusedExercise,
         )
     }
 }
@@ -1272,13 +1777,20 @@ fun ExerciseSearchSheetContent(
     onSelectExercise: (ExerciseEntity) -> Unit,
     onCreateExercise: (String, String, ExerciseType) -> Unit,
     modifier: Modifier = Modifier,
+    allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
     todayExerciseIds: Set<Long> = emptySet(),
     replacingExerciseName: String? = null,
     initialCategory: String? = null,
     excludedExerciseId: Long? = null,
     onDismiss: () -> Unit = {},
+    onEditExercise: ((Long, String, String, ExerciseType, String) -> Unit)? = null,
+    onSetExerciseArchived: ((Long, Boolean) -> Unit)? = null,
+    onDeleteUnusedExercise: ((Long) -> Unit)? = null,
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
     var query by remember { mutableStateOf("") }
+    var showArchivedOnly by remember { mutableStateOf(false) }
     var selectedCategory by remember(initialCategory) {
         val validInitial = initialCategory?.takeIf { cat ->
             MuscleGroupColors.StandardCategories.any { it.equals(cat, ignoreCase = true) }
@@ -1289,19 +1801,46 @@ fun ExerciseSearchSheetContent(
     var newName by remember { mutableStateOf("") }
     var newCategory by remember(initialCategory) { mutableStateOf(initialCategory?.takeIf { it.isNotBlank() } ?: "Chest") }
     var newType by remember { mutableStateOf(ExerciseType.WEIGHT_REPS) }
+    var contextExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
+    var editingExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
 
-    val availableExercises = remember(exercises, excludedExerciseId) {
-        if (excludedExerciseId == null) exercises else exercises.filterNot { it.id == excludedExerciseId }
+    // Pressing System Back inside "+ Create" sub-mode returns to Search instead of dismissing the whole sheet.
+    BackHandler(enabled = showCreateForm) {
+        showCreateForm = false
     }
 
-    val recentExercises = remember(availableExercises, allSets) {
-        val activeMap = availableExercises.associateBy { it.id }
-        allSets
-            .sortedWith(compareByDescending<WorkoutSetWithExercise> { it.set.date }.thenByDescending { it.set.timestamp })
-            .map { it.exercise.id }
-            .distinct()
-            .mapNotNull { activeMap[it] }
-            .take(4)
+    val archivedExercises = remember(allExercisesIncludingArchived) {
+        allExercisesIncludingArchived.filter { it.isArchived }
+    }
+    val allCategories = remember(exercises) {
+        (MuscleGroupColors.StandardCategories + exercises.map { it.category })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    }
+
+    val sourceExercises = if (showArchivedOnly) archivedExercises else exercises
+    val availableExercises = remember(sourceExercises, excludedExerciseId) {
+        if (excludedExerciseId == null) sourceExercises else sourceExercises.filterNot { it.id == excludedExerciseId }
+    }
+
+    // O(1) amortized reverse scan over already-date-sorted Room sets (avoids main-thread O(N log N) sort).
+    val recentExercises = remember(availableExercises, allSets, showArchivedOnly) {
+        if (showArchivedOnly) {
+            emptyList()
+        } else {
+            val activeMap = availableExercises.associateBy { it.id }
+            val result = mutableListOf<ExerciseEntity>()
+            val seen = mutableSetOf<Long>()
+            for (i in allSets.lastIndex downTo 0) {
+                val id = allSets[i].exercise.id
+                if (seen.add(id)) {
+                    activeMap[id]?.let { result.add(it) }
+                    if (result.size >= 4) break
+                }
+            }
+            result
+        }
     }
 
     val filtered = remember(availableExercises, query, selectedCategory) {
@@ -1315,16 +1854,18 @@ fun ExerciseSearchSheetContent(
             .sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
-    val showRecentSection = query.isBlank() && selectedCategory == null && recentExercises.isNotEmpty()
+    val showRecentSection = !showArchivedOnly && query.isBlank() && selectedCategory == null && recentExercises.isNotEmpty()
+    val hasLibraryActions = onEditExercise != null || onSetExerciseArchived != null || onDeleteUnusedExercise != null
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(bottom = 24.dp),
+            .clearFocusOnTap()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SheetDragHandle()
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1367,7 +1908,7 @@ fun ExerciseSearchSheetContent(
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -1382,6 +1923,7 @@ fun ExerciseSearchSheetContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1391,6 +1933,15 @@ fun ExerciseSearchSheetContent(
                     label = { Text("Exercise Name") },
                     singleLine = true,
                     shape = RoundedCornerShape(8.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (newName.isNotBlank()) {
+                                keyboardController?.hide()
+                                onCreateExercise(newName.trim(), newCategory, newType)
+                            }
+                        },
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("Muscle Group", style = MaterialTheme.typography.labelMedium, color = RepsColors.TextSecondary)
@@ -1398,7 +1949,7 @@ fun ExerciseSearchSheetContent(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    MuscleGroupColors.StandardCategories.forEach { cat ->
+                    (MuscleGroupColors.StandardCategories + "Other").distinct().forEach { cat ->
                         val selected = newCategory == cat
                         FlatFilterChip(
                             label = cat,
@@ -1426,7 +1977,10 @@ fun ExerciseSearchSheetContent(
                     }
                 }
                 Button(
-                    onClick = { onCreateExercise(newName.trim(), newCategory, newType) },
+                    onClick = {
+                        keyboardController?.hide()
+                        onCreateExercise(newName.trim(), newCategory, newType)
+                    },
                     enabled = newName.isNotBlank(),
                     shape = RoundedCornerShape(8.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1446,6 +2000,21 @@ fun ExerciseSearchSheetContent(
                 onValueChange = { query = it },
                 placeholder = { Text("Search exercises", color = RepsColors.TextMuted) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = RepsColors.TextMuted) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = RepsColors.TextSecondary,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
                 singleLine = true,
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
@@ -1455,11 +2024,10 @@ fun ExerciseSearchSheetContent(
 
             val categoryRowState = rememberLazyListState()
             LaunchedEffect(initialCategory) {
-                val catIdx = MuscleGroupColors.StandardCategories.indexOfFirst {
+                val catIdx = allCategories.indexOfFirst {
                     it.equals(initialCategory, ignoreCase = true)
                 }
                 if (catIdx >= 0) {
-                    // +1 for "All" item at index 0
                     categoryRowState.scrollToItem(catIdx)
                 }
             }
@@ -1472,16 +2040,34 @@ fun ExerciseSearchSheetContent(
                 item(key = "cat_all") {
                     FlatFilterChip(
                         label = "All",
-                        selected = selectedCategory == null,
-                        onClick = { selectedCategory = null },
+                        selected = !showArchivedOnly && selectedCategory == null,
+                        onClick = {
+                            showArchivedOnly = false
+                            selectedCategory = null
+                        },
                     )
                 }
-                items(MuscleGroupColors.StandardCategories, key = { it }) { cat ->
+                items(allCategories, key = { it }) { cat ->
                     FlatFilterChip(
                         label = cat,
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                        selected = !showArchivedOnly && selectedCategory == cat,
+                        onClick = {
+                            showArchivedOnly = false
+                            selectedCategory = if (selectedCategory == cat) null else cat
+                        },
                     )
+                }
+                if (archivedExercises.isNotEmpty() && onSetExerciseArchived != null) {
+                    item(key = "cat_archived") {
+                        FlatFilterChip(
+                            label = "Archived (${archivedExercises.size})",
+                            selected = showArchivedOnly,
+                            onClick = {
+                                showArchivedOnly = !showArchivedOnly
+                                selectedCategory = null
+                            },
+                        )
+                    }
                 }
             }
 
@@ -1497,10 +2083,11 @@ fun ExerciseSearchSheetContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = if (selectedCategory != null) {
-                            "No matching exercises in $selectedCategory."
-                        } else {
-                            "No matching exercises."
+                        text = when {
+                            showArchivedOnly -> "No archived exercises."
+                            exercises.isEmpty() -> "No exercises yet."
+                            selectedCategory != null -> "No matching exercises in $selectedCategory."
+                            else -> "No matching exercises."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = RepsColors.TextMuted,
@@ -1514,15 +2101,22 @@ fun ExerciseSearchSheetContent(
                                 Text("Show All Muscles", color = RepsColors.TextPrimary)
                             }
                         }
-                        if (query.isNotBlank()) {
-                            OutlinedButton(
+                        if (!showArchivedOnly && (query.isNotBlank() || exercises.isEmpty())) {
+                            Button(
                                 onClick = {
-                                    newName = query.trim()
+                                    if (query.isNotBlank()) newName = query.trim()
                                     showCreateForm = true
                                 },
                                 shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RepsColors.Accent,
+                                    contentColor = RepsColors.OnAccent,
+                                ),
                             ) {
-                                Text("+ Create \"${query.trim()}\"", color = RepsColors.Accent)
+                                Text(
+                                    text = if (query.isNotBlank()) "+ Create \"${query.trim()}\"" else "+ Create Exercise",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }
@@ -1554,7 +2148,19 @@ fun ExerciseSearchSheetContent(
                             ExercisePickerRow(
                                 exercise = ex,
                                 inToday = ex.id in todayExerciseIds,
-                                onClick = { onSelectExercise(ex) },
+                                onClick = {
+                                    keyboardController?.hide()
+                                    onSelectExercise(ex)
+                                },
+                                onLongClick = if (hasLibraryActions) {
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextExercise = ex
+                                    }
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.animateItem(),
                             )
                             if (idx < recentExercises.lastIndex) {
                                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
@@ -1579,7 +2185,23 @@ fun ExerciseSearchSheetContent(
                         ExercisePickerRow(
                             exercise = ex,
                             inToday = ex.id in todayExerciseIds,
-                            onClick = { onSelectExercise(ex) },
+                            onClick = {
+                                keyboardController?.hide()
+                                if (ex.isArchived && onSetExerciseArchived != null) {
+                                    contextExercise = ex
+                                } else {
+                                    onSelectExercise(ex)
+                                }
+                            },
+                            onLongClick = if (hasLibraryActions) {
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextExercise = ex
+                                }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.animateItem(),
                         )
                         if (idx < filtered.lastIndex) {
                             HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
@@ -1589,13 +2211,76 @@ fun ExerciseSearchSheetContent(
             }
         }
     }
+
+    contextExercise?.let { ex ->
+        val loggedCount = allSets.count { it.exercise.id == ex.id }
+        ContextActionSheet(
+            title = ex.name,
+            subtitle = "${ex.category} · $loggedCount logged sets",
+            onDismiss = { contextExercise = null },
+            actions = buildList {
+                if (!ex.isArchived) {
+                    add(
+                        ContextActionItem(
+                            label = if (replacingExerciseName != null) "Use as Replacement" else "Add to Day",
+                            icon = Icons.Rounded.Add,
+                            onClick = { onSelectExercise(ex) },
+                        ),
+                    )
+                }
+                if (onEditExercise != null) {
+                    add(
+                        ContextActionItem(
+                            label = "Edit Exercise & Cue",
+                            icon = Icons.Rounded.Edit,
+                            onClick = { editingExercise = ex },
+                        ),
+                    )
+                }
+                if (onSetExerciseArchived != null) {
+                    add(
+                        ContextActionItem(
+                            label = if (ex.isArchived) "Unarchive Exercise" else "Archive Exercise",
+                            subtitle = if (ex.isArchived) "Show in picker again" else "Hide from picker; keep history",
+                            onClick = { onSetExerciseArchived(ex.id, !ex.isArchived) },
+                        ),
+                    )
+                }
+                if (onDeleteUnusedExercise != null && loggedCount == 0) {
+                    add(
+                        ContextActionItem(
+                            label = "Delete Exercise",
+                            subtitle = "Only allowed when 0 sets are logged",
+                            icon = Icons.Rounded.Delete,
+                            destructive = true,
+                            onClick = { onDeleteUnusedExercise(ex.id) },
+                        ),
+                    )
+                }
+            },
+        )
+    }
+
+    editingExercise?.let { ex ->
+        EditExerciseDialog(
+            exercise = ex,
+            onDismiss = { editingExercise = null },
+            onSave = { n, cat, t, notes ->
+                onEditExercise?.invoke(ex.id, n, cat, t, notes)
+                editingExercise = null
+            },
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExercisePickerRow(
     exercise: ExerciseEntity,
     inToday: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val modeCue = when (exercise.type) {
         ExerciseType.BODYWEIGHT_REPS -> " · Bodyweight"
@@ -1604,18 +2289,21 @@ private fun ExercisePickerRow(
         ExerciseType.WEIGHT_REPS -> ""
     }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Keep every exercise name flush on one straight left baseline for effortless A–Z scanning
         Text(
             text = exercise.name,
             style = MaterialTheme.typography.bodyLarge,
-            color = RepsColors.TextPrimary,
+            color = if (exercise.isArchived) RepsColors.TextMuted else RepsColors.TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1630,7 +2318,6 @@ private fun ExercisePickerRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = RepsColors.TextMuted,
             )
-            // Fixed trailing column keeps checkmarks aligned vertically across every row
             Box(
                 modifier = Modifier.width(18.dp),
                 contentAlignment = Alignment.Center,
@@ -1656,9 +2343,10 @@ fun FlatFilterChip(
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 10.dp,
 ) {
+    val haptic = LocalHapticFeedback.current
     Box(
         modifier = modifier
-            .heightIn(min = 32.dp)
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(if (selected) RepsColors.AccentSubtle else RepsColors.Canvas)
             .border(
@@ -1666,8 +2354,11 @@ fun FlatFilterChip(
                 color = if (selected) RepsColors.Accent else RepsColors.Border,
                 shape = RoundedCornerShape(6.dp),
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = 5.dp),
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = horizontalPadding, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1692,9 +2383,10 @@ fun QuietMetricChip(
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 10.dp,
 ) {
+    val haptic = LocalHapticFeedback.current
     Box(
         modifier = modifier
-            .heightIn(min = 32.dp)
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(if (selected) RepsColors.SurfaceRaised else RepsColors.Canvas)
             .border(
@@ -1702,8 +2394,11 @@ fun QuietMetricChip(
                 color = if (selected) RepsColors.TextSecondary.copy(alpha = 0.65f) else RepsColors.Border,
                 shape = RoundedCornerShape(6.dp),
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = 5.dp),
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = horizontalPadding, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1739,13 +2434,15 @@ fun SessionRecapModalSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { SheetDragHandle() },
         containerColor = RepsColors.Surface,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -1836,23 +2533,39 @@ private fun RecapStat(label: String, value: String) {
 fun PlateCalculatorDialog(
     targetWeightKg: Double,
     defaultBarWeightKg: Double = 20.0,
+    onSetBarbellWeightKg: ((Double) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    var weightText by remember(targetWeightKg) { mutableStateOf(formatKgCompact(targetWeightKg)) }
     var barWeightKg by remember(defaultBarWeightKg) { mutableStateOf(defaultBarWeightKg) }
-    val breakdown = remember(targetWeightKg, barWeightKg) {
-        WorkoutAnalytics.calculatePlates(targetWeightKg = targetWeightKg, barWeightKg = barWeightKg)
+    val activeWeight = weightText.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+        ?: targetWeightKg
+    val breakdown = remember(activeWeight, barWeightKg) {
+        WorkoutAnalytics.calculatePlates(targetWeightKg = activeWeight, barWeightKg = barWeightKg)
     }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = RepsColors.Surface,
         title = {
             Text(
-                text = "Plates · ${formatKgCompact(targetWeightKg)} kg",
+                text = "Plates · ${formatKgCompact(activeWeight)} kg",
                 style = MaterialTheme.typography.titleMedium,
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LabeledNumericBox(
+                    label = "Target Weight (kg)",
+                    value = weightText,
+                    onValueChange = { weightText = it },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                    ),
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1861,11 +2574,24 @@ fun PlateCalculatorDialog(
                         FlatFilterChip(
                             label = "${formatKgCompact(barOpt)} kg bar",
                             selected = kotlin.math.abs(barWeightKg - barOpt) < 0.01,
-                            onClick = { barWeightKg = barOpt },
+                            onClick = {
+                                barWeightKg = barOpt
+                                onSetBarbellWeightKg?.invoke(barOpt)
+                            },
+                            modifier = Modifier.weight(1f),
+                            horizontalPadding = 4.dp,
                         )
                     }
                 }
-                BarbellPlateVisual(breakdown = breakdown)
+                if (activeWeight > 0.0 && activeWeight < barWeightKg) {
+                    Text(
+                        text = "Target (${formatKgCompact(activeWeight)} kg) is lighter than the ${formatKgCompact(barWeightKg)} kg bar.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RepsColors.Alert,
+                    )
+                } else {
+                    BarbellPlateVisual(breakdown = breakdown)
+                }
             }
         },
         confirmButton = {
@@ -1931,6 +2657,7 @@ fun ExerciseHistoryModalSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { SheetDragHandle() },
         containerColor = RepsColors.Surface,
     ) {
         ExerciseHistorySheetContent(
@@ -1973,12 +2700,11 @@ fun ExerciseHistorySheetContent(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SheetDragHandle()
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2002,7 +2728,7 @@ fun ExerciseHistorySheetContent(
                 TextButton(onClick = onOpenFullStats) {
                     Text("Stats", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Close history",
@@ -2170,10 +2896,12 @@ fun ExerciseHistorySheetContent(
                                                 )
                                             }
                                             if (set.isE1rmPr || set.isWeightPr || set.isRepPr) {
+                                                val isCardioOrTimed = exercise.type == ExerciseType.DISTANCE_TIME ||
+                                                    exercise.type == ExerciseType.TIME
                                                 val tag = when {
                                                     set.isE1rmPr -> "1RM PR"
-                                                    set.isWeightPr -> "Weight PR"
-                                                    else -> "Rep PR"
+                                                    set.isWeightPr -> if (isCardioOrTimed) "Dist PR" else "Weight PR"
+                                                    else -> if (isCardioOrTimed) "Time PR" else "Rep PR"
                                                 }
                                                 FlatPrTag(
                                                     label = tag,
@@ -2239,14 +2967,17 @@ fun EditSetDialog(
         )
     }
     var repsText by remember(set.id) { mutableStateOf(set.reps?.toString().orEmpty()) }
-    var distText by remember(set.id) { mutableStateOf(set.distance?.let(::formatDistanceCompact).orEmpty()) }
+    var distText by remember(set.id) { mutableStateOf(set.distance?.takeIf { it > 0.0 }?.let(::formatDistanceCompact).orEmpty()) }
+    var distUnit by remember(set.id) { mutableStateOf(set.distanceUnit?.takeIf { it.isNotBlank() } ?: "km") }
     var timeText by remember(set.id) { mutableStateOf(set.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty()) }
     var commentText by remember(set.id) { mutableStateOf(set.comment.orEmpty()) }
+    val repsFocus = remember { FocusRequester() }
+    val timeFocus = remember { FocusRequester() }
 
     val isStrength = exerciseType == ExerciseType.WEIGHT_REPS || exerciseType == ExerciseType.BODYWEIGHT_REPS
-    val maxDist = if (set.distanceUnit.equals("m", ignoreCase = true) ||
-        set.distanceUnit.equals("ft", ignoreCase = true) ||
-        set.distanceUnit.equals("yd", ignoreCase = true)
+    val maxDist = if (distUnit.equals("m", ignoreCase = true) ||
+        distUnit.equals("ft", ignoreCase = true) ||
+        distUnit.equals("yd", ignoreCase = true)
     ) 1_000_000.0 else 1000.0
     val parsedWeight = weightText.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..1000.0 }
     val parsedReps = repsText.trim().toIntOrNull()?.takeIf { it in 1..500 }
@@ -2273,46 +3004,91 @@ fun EditSetDialog(
         parsedDuration != null
     }
 
+    fun buildUpdatedSet(): WorkoutSetEntity = if (isStrength) {
+        set.copy(
+            weightKg = if (exerciseType == ExerciseType.BODYWEIGHT_REPS) (parsedWeight ?: 0.0) else parsedWeight,
+            reps = parsedReps,
+            comment = commentText.trim().takeIf { it.isNotEmpty() },
+        )
+    } else {
+        val cleanDist = if (exerciseType == ExerciseType.DISTANCE_TIME) parsedDistance?.takeIf { it > 0.0 } else null
+        set.copy(
+            distance = cleanDist,
+            distanceUnit = if (cleanDist != null) distUnit else null,
+            durationSec = if (timeText.isBlank()) null else parsedDuration,
+            comment = commentText.trim().takeIf { it.isNotEmpty() },
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = RepsColors.Surface,
         title = { Text("Edit Set") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (isStrength) {
-                    OutlinedTextField(
+                    LabeledNumericBox(
+                        label = if (exerciseType == ExerciseType.BODYWEIGHT_REPS) "Added Weight (kg)" else "Weight (kg)",
                         value = weightText,
                         onValueChange = { weightText = it },
-                        label = { Text(if (exerciseType == ExerciseType.BODYWEIGHT_REPS) "Added Weight (kg)" else "Weight (kg)") },
                         isError = !weightValid,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { repsFocus.requestFocus() }),
                     )
-                    OutlinedTextField(
+                    LabeledNumericBox(
+                        label = "Reps",
                         value = repsText,
-                        onValueChange = { repsText = it },
-                        label = { Text("Reps") },
+                        onValueChange = { repsText = it.filter { ch -> ch.isDigit() }.take(3) },
                         isError = parsedReps == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { if (isValid) onSave(buildUpdatedSet()) }),
+                        focusRequester = repsFocus,
                     )
                 } else {
                     if (exerciseType == ExerciseType.DISTANCE_TIME) {
-                        OutlinedTextField(
+                        LabeledNumericBox(
+                            label = "Distance ($distUnit)",
                             value = distText,
                             onValueChange = { distText = it },
-                            label = { Text("Distance (${set.distanceUnit ?: "km"})") },
                             isError = !distanceValid,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onNext = { timeFocus.requestFocus() }),
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("km", "m", "mi").forEach { unit ->
+                                FlatFilterChip(
+                                    label = unit,
+                                    selected = distUnit.equals(unit, ignoreCase = true),
+                                    onClick = { distUnit = unit },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
-                    OutlinedTextField(
+                    LabeledNumericBox(
+                        label = "Duration (MM:SS)",
                         value = timeText,
                         onValueChange = { timeText = it },
-                        label = { Text("Duration (MM:SS)") },
+                        placeholder = "0:38",
                         isError = !durationValid,
-                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { if (isValid) onSave(buildUpdatedSet()) }),
+                        focusRequester = timeFocus,
                     )
                 }
                 OutlinedTextField(
@@ -2320,33 +3096,14 @@ fun EditSetDialog(
                     onValueChange = { commentText = it },
                     label = { Text("Note") },
                     maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
             TextButton(
                 enabled = isValid,
-                onClick = {
-                    val updated = if (isStrength) {
-                        set.copy(
-                            weightKg = if (exerciseType == ExerciseType.BODYWEIGHT_REPS) (parsedWeight ?: 0.0) else parsedWeight,
-                            reps = parsedReps,
-                            comment = commentText.trim().takeIf { it.isNotEmpty() },
-                        )
-                    } else {
-                        set.copy(
-                            distance = if (exerciseType == ExerciseType.DISTANCE_TIME) parsedDistance else null,
-                            distanceUnit = if (exerciseType == ExerciseType.DISTANCE_TIME && parsedDistance != null) {
-                                set.distanceUnit ?: "km"
-                            } else {
-                                null
-                            },
-                            durationSec = if (timeText.isBlank()) null else parsedDuration,
-                            comment = commentText.trim().takeIf { it.isNotEmpty() },
-                        )
-                    }
-                    onSave(updated)
-                },
+                onClick = { onSave(buildUpdatedSet()) },
             ) {
                 Text("Save", color = if (isValid) RepsColors.Accent else RepsColors.TextMuted)
             }

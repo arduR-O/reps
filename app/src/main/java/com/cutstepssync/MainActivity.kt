@@ -36,11 +36,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
@@ -84,6 +89,7 @@ import java.time.LocalDate
 
 object RepsRoutes {
     const val LOG = "log"
+    const val LOG_DATE_PATTERN = "log_date/{epochDay}"
     const val CALENDAR = "calendar"
     const val STATS = "stats"
     const val STATS_EXERCISE_PATTERN = "stats/exercise/{exerciseId}"
@@ -93,6 +99,7 @@ object RepsRoutes {
     const val DATA = "body/data"
 
     fun statsExercise(exerciseId: Long): String = "stats/exercise/$exerciseId"
+    fun logDate(date: LocalDate): String = "log_date/${date.toEpochDay()}"
 }
 
 private data class BottomNavTab(
@@ -135,6 +142,7 @@ private fun RepsAppContainer(
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val exercises by vm.exercises.collectAsStateWithLifecycle()
+    val allExercises by vm.allExercises.collectAsStateWithLifecycle()
     val allSets by vm.allSets.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
     val bodyMetrics by vm.bodyMetrics.collectAsStateWithLifecycle()
@@ -223,6 +231,7 @@ private fun RepsAppContainer(
         snackbarHostState = snackbarHostState,
         uiState = uiState,
         exercises = exercises,
+        allExercisesIncludingArchived = allExercises,
         allSets = allSets,
         templates = templates,
         bodyMetrics = bodyMetrics,
@@ -247,16 +256,53 @@ private fun RepsAppContainer(
                 }
             }
         },
+        onRemoveExerciseWithSetsFromDate = { date, exerciseId, onInlineUndo ->
+            val exName = exercises.firstOrNull { it.id == exerciseId }?.name
+                ?: allSets.firstOrNull { it.exercise.id == exerciseId }?.exercise?.name
+                ?: "exercise"
+            vm.removeExerciseWithSetsUndoable(date, exerciseId) { slot, origIdx, deletedSets ->
+                val msg = if (deletedSets.isEmpty()) {
+                    "Removed $exName"
+                } else {
+                    val setWord = if (deletedSets.size == 1) "1 set" else "${deletedSets.size} sets"
+                    "Removed $exName ($setWord)"
+                }
+                var undone = false
+                val undo: () -> Unit = {
+                    if (!undone) {
+                        undone = true
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        vm.restoreExerciseWithSets(date, slot, origIdx, deletedSets)
+                    }
+                }
+                onInlineUndo(msg, undo)
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = msg,
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        undo()
+                    }
+                }
+            }
+        },
         onReplaceExerciseInDate = vm::replaceExerciseInDateQueue,
         onReorderExerciseInDate = vm::reorderExerciseInDateQueue,
+        onReorderExerciseInDateByIds = vm::reorderExerciseInDateQueueByIds,
         onClearUnloggedQueue = vm::clearUnloggedExercisesForDate,
         onCreateAndAddExercise = { date, name, cat, type -> vm.createAndAddExercise(date, name, cat, type) },
         onCreateExerciseOnly = vm::createExerciseOnly,
-        onUpdateExercise = vm::updateExercise,
+        onUpdateExercise = { id, name, cat, type, notes -> vm.updateExercise(id, name, cat, type, notes) },
+        onSetExerciseArchived = vm::setExerciseArchived,
+        onDeleteUnusedExercise = vm::deleteUnusedExercise,
         onUpdateExerciseNotes = vm::updateExerciseNotes,
         onApplyTemplate = vm::applyTemplateToDate,
         onSaveTemplate = vm::saveTemplate,
         onSaveDateAsTemplate = vm::saveDateAsTemplate,
+        onDuplicateTemplate = vm::duplicateTemplate,
+        onReorderTemplates = vm::reorderTemplates,
         onDeleteTemplate = vm::deleteTemplate,
         onLogSet = vm::logSet,
         onUpdateSet = vm::updateSet,
@@ -275,9 +321,40 @@ private fun RepsAppContainer(
         },
         onFinishWorkout = vm::finishWorkoutAndSync,
         onSaveBodyMetric = { metric, sleepEdited -> vm.saveBodyMetric(metric, sleepEdited) },
-        onUpdateBodyCheckIn = vm::updateBodyCheckIn,
+        onUpdateBodyCheckIn = { date, weight, waist ->
+            val previous = bodyMetrics.firstOrNull { it.date == date }
+            val clearing = weight == null && waist == null && previous != null
+            vm.updateBodyCheckIn(date, weight, waist)
+            if (clearing) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Body entry deleted",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        vm.restoreBodyMetric(date, previous)
+                    }
+                }
+            }
+        },
         onSaveManualSleep = vm::saveManualSleep,
-        onClearSleep = vm::clearSleepForDate,
+        onClearSleep = { date, reRunAuto ->
+            val previous = bodyMetrics.firstOrNull { it.date == date }
+            vm.clearSleepForDate(date, reRunAuto)
+            if (!reRunAuto && previous != null) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Sleep entry deleted",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        vm.restoreBodyMetric(date, previous)
+                    }
+                }
+            }
+        },
         onSelectSleepOffset = vm::setSleepFallAsleepOffset,
         onSetSleepTargetHours = vm::setSleepTargetHours,
         onSetBarbellWeightKg = vm::setBarbellWeightKg,
@@ -351,20 +428,29 @@ fun RepsNavShell(
     allSets: List<WorkoutSetWithExercise>,
     templates: List<TemplateWithExercises>,
     bodyMetrics: List<BodyMetricEntity>,
+    allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
     onSelectDate: (LocalDate) -> Unit,
     onSelectExercise: (LocalDate, Long) -> Unit,
     onAddExerciseToDate: (LocalDate, ExerciseEntity) -> Unit,
     onRemoveExerciseFromDate: (LocalDate, Long) -> Unit = { _, _ -> },
+    onRemoveExerciseWithSetsFromDate: (LocalDate, Long, (String, () -> Unit) -> Unit) -> Unit = { d, id, _ ->
+        onRemoveExerciseFromDate(d, id)
+    },
     onReplaceExerciseInDate: (LocalDate, Long, ExerciseEntity, Boolean) -> Unit = { _, _, _, _ -> },
     onReorderExerciseInDate: (LocalDate, Int, Int) -> Unit = { _, _, _ -> },
+    onReorderExerciseInDateByIds: (LocalDate, Long, Long) -> Unit = { _, _, _ -> },
     onClearUnloggedQueue: (LocalDate) -> Unit = {},
     onCreateAndAddExercise: (LocalDate, String, String, ExerciseType) -> Unit,
     onCreateExerciseOnly: (String, String, ExerciseType, (ExerciseEntity) -> Unit) -> Unit,
-    onUpdateExercise: (Long, String, String, ExerciseType) -> Unit = { _, _, _, _ -> },
+    onUpdateExercise: (Long, String, String, ExerciseType, String) -> Unit = { _, _, _, _, _ -> },
+    onSetExerciseArchived: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteUnusedExercise: (Long) -> Unit = {},
     onUpdateExerciseNotes: (Long, String) -> Unit = { _, _ -> },
     onApplyTemplate: (LocalDate, TemplateWithExercises, TemplateLoadMode) -> Unit,
     onSaveTemplate: (Long, String, String, List<TemplateExerciseEntity>) -> Unit,
     onSaveDateAsTemplate: (LocalDate, String, String) -> Unit,
+    onDuplicateTemplate: (TemplateWithExercises) -> Unit = {},
+    onReorderTemplates: (List<Long>) -> Unit = {},
     onDeleteTemplate: (TemplateEntity) -> Unit,
     onLogSet: (
         date: LocalDate,
@@ -375,6 +461,7 @@ fun RepsNavShell(
         distanceUnit: String?,
         durationSec: Int?,
         comment: String?,
+        onSaved: (isPr: Boolean) -> Unit,
     ) -> Unit,
     onUpdateSet: (WorkoutSetEntity) -> Unit,
     onDeleteSetWithUndo: (WorkoutSetEntity) -> Unit,
@@ -429,8 +516,10 @@ fun RepsNavShell(
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: RepsRoutes.LOG
+    val haptic = LocalHapticFeedback.current
     val showBottomBar = currentRoute in setOf(
         RepsRoutes.LOG,
+        RepsRoutes.LOG_DATE_PATTERN,
         RepsRoutes.CALENDAR,
         RepsRoutes.STATS,
         RepsRoutes.BODY,
@@ -438,6 +527,7 @@ fun RepsNavShell(
 
     fun navigateToTab(route: String) {
         if (currentRoute == route) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val poppedExisting = navController.popBackStack(route, inclusive = false)
         if (!poppedExisting) {
             navController.navigate(route) {
@@ -469,7 +559,8 @@ fun RepsNavShell(
                         tonalElevation = 0.dp,
                     ) {
                         tabs.forEach { tab ->
-                            val selected = currentRoute == tab.route
+                            val selected = currentRoute == tab.route ||
+                                (tab.route == RepsRoutes.LOG && currentRoute == RepsRoutes.LOG_DATE_PATTERN)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { navigateToTab(tab.route) },
@@ -528,10 +619,12 @@ fun RepsNavShell(
                         today = uiState.today,
                         selectedDate = uiState.selectedDate,
                         exercises = exercises,
+                        allExercisesIncludingArchived = allExercisesIncludingArchived,
                         allSets = allSets,
                         templates = templates,
                         queuedByDate = uiState.queuedExercisesByDate,
                         activeExerciseIdByDate = uiState.activeExerciseIdByDate,
+                        activeTemplateNameByDate = uiState.activeTemplateNameByDate,
                         hcWriteBackEnabled = uiState.persistedSyncState?.healthConnectWriteBackEnabled == true,
                         hasWriteExercisePermission = uiState.hcWriteStatus.hasWriteExercise,
                         isSyncingWorkouts = uiState.isSyncingWorkouts,
@@ -541,19 +634,89 @@ fun RepsNavShell(
                         onSelectExercise = onSelectExercise,
                         onAddExerciseToDate = onAddExerciseToDate,
                         onRemoveExerciseFromDate = onRemoveExerciseFromDate,
+                        onRemoveExerciseWithSetsFromDate = onRemoveExerciseWithSetsFromDate,
                         onReplaceExerciseInDate = onReplaceExerciseInDate,
                         onReorderExerciseInDate = onReorderExerciseInDate,
+                        onReorderExerciseInDateByIds = onReorderExerciseInDateByIds,
                         onClearUnloggedQueue = onClearUnloggedQueue,
                         onCreateAndAddExercise = onCreateAndAddExercise,
                         onCreateExerciseOnly = onCreateExerciseOnly,
                         onUpdateExercise = onUpdateExercise,
+                        onSetExerciseArchived = onSetExerciseArchived,
+                        onDeleteUnusedExercise = onDeleteUnusedExercise,
                         onUpdateExerciseNotes = onUpdateExerciseNotes,
                         onApplyTemplate = onApplyTemplate,
                         onSaveTemplate = onSaveTemplate,
                         onSaveDateAsTemplate = onSaveDateAsTemplate,
+                        onDuplicateTemplate = onDuplicateTemplate,
+                        onReorderTemplates = onReorderTemplates,
                         onDeleteTemplate = onDeleteTemplate,
                         onImportTemplatesCsv = onImportTemplatesCsv,
                         onExportTemplatesCsv = onExportTemplatesCsv,
+                        onSetBarbellWeightKg = onSetBarbellWeightKg,
+                        onLogSet = onLogSet,
+                        onUpdateSet = onUpdateSet,
+                        onDeleteSetWithUndo = onDeleteSetWithUndo,
+                        onOpenExerciseStats = { exerciseId ->
+                            navController.navigate(RepsRoutes.statsExercise(exerciseId)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onFinishWorkout = onFinishWorkout,
+                    )
+                }
+
+                composable(
+                    route = RepsRoutes.LOG_DATE_PATTERN,
+                    arguments = listOf(navArgument("epochDay") { type = NavType.LongType }),
+                ) { entry ->
+                    val epochDay = entry.arguments?.getLong("epochDay") ?: uiState.selectedDate.toEpochDay()
+                    var routeDateEpoch by rememberSaveable(epochDay) {
+                        mutableLongStateOf(epochDay)
+                    }
+                    val routeSelectedDate = LocalDate.ofEpochDay(routeDateEpoch)
+                    LogScreen(
+                        today = uiState.today,
+                        selectedDate = routeSelectedDate,
+                        exercises = exercises,
+                        allExercisesIncludingArchived = allExercisesIncludingArchived,
+                        allSets = allSets,
+                        templates = templates,
+                        queuedByDate = uiState.queuedExercisesByDate,
+                        activeExerciseIdByDate = uiState.activeExerciseIdByDate,
+                        activeTemplateNameByDate = uiState.activeTemplateNameByDate,
+                        hcWriteBackEnabled = uiState.persistedSyncState?.healthConnectWriteBackEnabled == true,
+                        hasWriteExercisePermission = uiState.hcWriteStatus.hasWriteExercise,
+                        isSyncingWorkouts = uiState.isSyncingWorkouts,
+                        isLoggingSet = uiState.isLoggingSet,
+                        barbellWeightKg = uiState.persistedSyncState?.barbellWeightKg ?: 20.0,
+                        onSelectDate = { nextDate ->
+                            routeDateEpoch = nextDate.toEpochDay()
+                            onSelectDate(nextDate)
+                        },
+                        onSelectExercise = onSelectExercise,
+                        onAddExerciseToDate = onAddExerciseToDate,
+                        onRemoveExerciseFromDate = onRemoveExerciseFromDate,
+                        onRemoveExerciseWithSetsFromDate = onRemoveExerciseWithSetsFromDate,
+                        onReplaceExerciseInDate = onReplaceExerciseInDate,
+                        onReorderExerciseInDate = onReorderExerciseInDate,
+                        onReorderExerciseInDateByIds = onReorderExerciseInDateByIds,
+                        onClearUnloggedQueue = onClearUnloggedQueue,
+                        onCreateAndAddExercise = onCreateAndAddExercise,
+                        onCreateExerciseOnly = onCreateExerciseOnly,
+                        onUpdateExercise = onUpdateExercise,
+                        onSetExerciseArchived = onSetExerciseArchived,
+                        onDeleteUnusedExercise = onDeleteUnusedExercise,
+                        onUpdateExerciseNotes = onUpdateExerciseNotes,
+                        onApplyTemplate = onApplyTemplate,
+                        onSaveTemplate = onSaveTemplate,
+                        onSaveDateAsTemplate = onSaveDateAsTemplate,
+                        onDuplicateTemplate = onDuplicateTemplate,
+                        onReorderTemplates = onReorderTemplates,
+                        onDeleteTemplate = onDeleteTemplate,
+                        onImportTemplatesCsv = onImportTemplatesCsv,
+                        onExportTemplatesCsv = onExportTemplatesCsv,
+                        onSetBarbellWeightKg = onSetBarbellWeightKg,
                         onLogSet = onLogSet,
                         onUpdateSet = onUpdateSet,
                         onDeleteSetWithUndo = onDeleteSetWithUndo,
@@ -573,7 +736,16 @@ fun RepsNavShell(
                         selectedDate = uiState.selectedDate,
                         onOpenInLog = { date ->
                             onSelectDate(date)
-                            navigateToTab(RepsRoutes.LOG)
+                            navController.navigate(RepsRoutes.logDate(date)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenExerciseInLog = { date, exerciseId ->
+                            onSelectDate(date)
+                            onSelectExercise(date, exerciseId)
+                            navController.navigate(RepsRoutes.logDate(date)) {
+                                launchSingleTop = true
+                            }
                         },
                         onOpenSettings = {
                             navController.navigate(RepsRoutes.DATA) {
@@ -587,6 +759,7 @@ fun RepsNavShell(
                     StatsOverviewScreen(
                         today = uiState.today,
                         exercises = exercises,
+                        allExercisesIncludingArchived = allExercisesIncludingArchived,
                         allSets = allSets,
                         onOpenExercise = { exerciseId ->
                             navController.navigate(RepsRoutes.statsExercise(exerciseId)) {
@@ -598,6 +771,9 @@ fun RepsNavShell(
                                 launchSingleTop = true
                             }
                         },
+                        onUpdateExercise = onUpdateExercise,
+                        onSetExerciseArchived = onSetExerciseArchived,
+                        onDeleteUnusedExercise = onDeleteUnusedExercise,
                     )
                 }
 
@@ -609,12 +785,19 @@ fun RepsNavShell(
                     ExerciseStatsScreen(
                         today = uiState.today,
                         exerciseId = exerciseId,
-                        exercises = exercises,
+                        exercises = allExercisesIncludingArchived,
                         allSets = allSets,
                         onBack = { navController.popBackStack(RepsRoutes.STATS_EXERCISE_PATTERN, inclusive = true) },
                         onSelectExercise = { newId ->
                             navController.navigate(RepsRoutes.statsExercise(newId)) {
                                 popUpTo(RepsRoutes.STATS_EXERCISE_PATTERN) { inclusive = true }
+                            }
+                        },
+                        onOpenDateInLog = { date, exId ->
+                            onSelectDate(date)
+                            onSelectExercise(date, exId)
+                            navController.navigate(RepsRoutes.logDate(date)) {
+                                launchSingleTop = true
                             }
                         },
                     )
@@ -681,6 +864,7 @@ fun RepsNavShell(
                         },
                         onGrantStepPermissions = onGrantStepPermissions,
                         onOpenHealthConnectPlayStore = onOpenHealthConnectPlayStore,
+                        onSyncStepsNow = onSyncStepsNow,
                         onSyncAllNow = onSyncAllNow,
                         onToggleWriteBack = onToggleWriteBack,
                     )

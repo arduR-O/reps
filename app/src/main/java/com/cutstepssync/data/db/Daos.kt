@@ -15,6 +15,9 @@ interface ExerciseDao {
     fun observeActiveExercises(): Flow<List<ExerciseEntity>>
 
     @Query("SELECT * FROM exercises ORDER BY name COLLATE NOCASE ASC")
+    fun observeAllExercises(): Flow<List<ExerciseEntity>>
+
+    @Query("SELECT * FROM exercises ORDER BY name COLLATE NOCASE ASC")
     suspend fun getAllOnce(): List<ExerciseEntity>
 
     @Query("SELECT * FROM exercises WHERE LOWER(name) = LOWER(:name) LIMIT 1")
@@ -23,11 +26,20 @@ interface ExerciseDao {
     @Query("SELECT * FROM exercises WHERE id = :id LIMIT 1")
     suspend fun findById(id: Long): ExerciseEntity?
 
+    @Query("SELECT COUNT(*) FROM workout_sets WHERE exerciseId = :exerciseId")
+    suspend fun countSetsForExercise(exerciseId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM template_exercises WHERE exerciseId = :exerciseId")
+    suspend fun countTemplateRefsForExercise(exerciseId: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(exercise: ExerciseEntity): Long
 
     @Update
     suspend fun update(exercise: ExerciseEntity)
+
+    @Delete
+    suspend fun delete(exercise: ExerciseEntity)
 }
 
 @Dao
@@ -70,6 +82,9 @@ interface WorkoutSetDao {
 
     @Delete
     suspend fun delete(set: WorkoutSetEntity)
+
+    @Delete
+    suspend fun deleteAll(sets: List<WorkoutSetEntity>)
 }
 
 @Dao
@@ -96,6 +111,9 @@ interface TemplateDao {
 
     @Update
     suspend fun updateTemplate(template: TemplateEntity)
+
+    @Update
+    suspend fun updateTemplates(templates: List<TemplateEntity>)
 
     @Delete
     suspend fun deleteTemplate(template: TemplateEntity)

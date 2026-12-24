@@ -64,6 +64,17 @@ class StepsSyncCoordinator(
             )
         }
 
+        if (syncPreferences.load().webhookUrl.isBlank()) {
+            syncPreferences.saveStepCounts(snapshot)
+            return SyncOutcome(
+                succeeded = true,
+                retryable = false,
+                snapshot = snapshot,
+                responseSummary = "Steps read from Health Connect (no webhook configured).",
+                timestampMs = nowMillis(),
+            )
+        }
+
         return try {
             val yesterdayResult = webhookClient.postDailySteps(
                 date = snapshot.yesterdayDate,

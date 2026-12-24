@@ -1,9 +1,11 @@
 package com.cutstepssync.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,7 +41,10 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -50,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,9 +69,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -83,15 +91,20 @@ import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
 import com.cutstepssync.ui.QueuedExerciseSlot
 import com.cutstepssync.ui.TemplateLoadMode
+import com.cutstepssync.ui.components.ContextActionItem
+import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.FlatPrTag
 import com.cutstepssync.ui.components.LabeledNumericBox
 import com.cutstepssync.ui.components.TabularText
+import com.cutstepssync.ui.components.clearFocusOnTap
 import com.cutstepssync.ui.components.formatDistanceCompact
 import com.cutstepssync.ui.components.formatKgCompact
-import com.cutstepssync.ui.components.formatKgOneDecimal
+import com.cutstepssync.ui.components.horizontalLongPressDragOrMenu
+import com.cutstepssync.ui.components.rememberHorizontalReorderState
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -121,23 +134,32 @@ fun LogScreen(
     isSyncingWorkouts: Boolean,
     isLoggingSet: Boolean = false,
     barbellWeightKg: Double = 20.0,
+    allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
+    activeTemplateNameByDate: Map<String, String> = emptyMap(),
     onSelectDate: (LocalDate) -> Unit,
     onSelectExercise: (LocalDate, Long) -> Unit,
     onAddExerciseToDate: (LocalDate, ExerciseEntity) -> Unit,
     onRemoveExerciseFromDate: (LocalDate, Long) -> Unit = { _, _ -> },
+    onRemoveExerciseWithSetsFromDate: (LocalDate, Long, (String, () -> Unit) -> Unit) -> Unit = { _, _, _ -> },
     onReplaceExerciseInDate: (LocalDate, Long, ExerciseEntity, Boolean) -> Unit = { _, _, _, _ -> },
     onReorderExerciseInDate: (LocalDate, Int, Int) -> Unit = { _, _, _ -> },
+    onReorderExerciseInDateByIds: (LocalDate, Long, Long) -> Unit = { _, _, _ -> },
     onClearUnloggedQueue: (LocalDate) -> Unit = {},
     onCreateAndAddExercise: (LocalDate, String, String, ExerciseType) -> Unit,
     onCreateExerciseOnly: (String, String, ExerciseType, (ExerciseEntity) -> Unit) -> Unit,
-    onUpdateExercise: (Long, String, String, ExerciseType) -> Unit = { _, _, _, _ -> },
+    onUpdateExercise: (Long, String, String, ExerciseType, String) -> Unit = { _, _, _, _, _ -> },
+    onSetExerciseArchived: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteUnusedExercise: (Long) -> Unit = {},
     onUpdateExerciseNotes: (Long, String) -> Unit = { _, _ -> },
     onApplyTemplate: (LocalDate, TemplateWithExercises, TemplateLoadMode) -> Unit,
     onSaveTemplate: (Long, String, String, List<TemplateExerciseEntity>) -> Unit,
     onSaveDateAsTemplate: (LocalDate, String, String) -> Unit,
+    onDuplicateTemplate: (TemplateWithExercises) -> Unit = {},
+    onReorderTemplates: (List<Long>) -> Unit = {},
     onDeleteTemplate: (TemplateEntity) -> Unit,
     onImportTemplatesCsv: () -> Unit = {},
     onExportTemplatesCsv: () -> Unit = {},
+    onSetBarbellWeightKg: ((Double) -> Unit)? = null,
     onLogSet: (
         date: LocalDate,
         exerciseId: Long,
@@ -147,6 +169,7 @@ fun LogScreen(
         distanceUnit: String?,
         durationSec: Int?,
         comment: String?,
+        onSaved: (isPr: Boolean) -> Unit,
     ) -> Unit,
     onUpdateSet: (WorkoutSetEntity) -> Unit,
     onDeleteSetWithUndo: (WorkoutSetEntity) -> Unit,
@@ -165,10 +188,14 @@ fun LogScreen(
         pageCount = { DAY_PAGER_CENTER * 2 + 1 },
     )
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
 
     val latestSelectedDate by rememberUpdatedState(selectedDate)
     val latestOnSelectDate by rememberUpdatedState(onSelectDate)
     var lastEmittedPagerDate by remember { mutableStateOf<LocalDate?>(null) }
+    var isDraggingQueuePill by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedDate, pagerAnchorDate) {
         if (selectedDate == lastEmittedPagerDate) {
@@ -188,6 +215,9 @@ fun LogScreen(
             .distinctUntilChanged()
             .drop(1)
             .collect { settled ->
+                focusManager.clearFocus(force = false)
+                keyboardController?.hide()
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val pageDate = pagerAnchorDate.plusDays((settled - DAY_PAGER_CENTER).toLong())
                 if (pageDate != latestSelectedDate) {
                     lastEmittedPagerDate = pageDate
@@ -197,6 +227,7 @@ fun LogScreen(
     }
 
     var showTemplatesSheet by remember { mutableStateOf(false) }
+    var showCsvFormatGuide by remember { mutableStateOf(false) }
     var pendingTemplateLoad by remember { mutableStateOf<Pair<LocalDate, TemplateWithExercises>?>(null) }
     var editingTemplate by remember { mutableStateOf<TemplateWithExercises?>(null) }
     var showTemplateBuilder by remember { mutableStateOf(false) }
@@ -204,7 +235,9 @@ fun LogScreen(
     var showExerciseSearchSheet by remember { mutableStateOf(false) }
     var replacingExercise by remember { mutableStateOf<Pair<LocalDate, ExerciseEntity>?>(null) }
     var pendingReplaceWithSets by remember { mutableStateOf<Triple<LocalDate, ExerciseEntity, ExerciseEntity>?>(null) }
+    var pendingRemoveWithSets by remember { mutableStateOf<Triple<LocalDate, ExerciseEntity, Int>?>(null) }
     var showQueueManagerSheet by remember { mutableStateOf(false) }
+    var queueManagerInlineUndo by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var showFinishSheet by remember { mutableStateOf(false) }
     var plateCalcWeightKg by remember { mutableStateOf<Double?>(null) }
     var editingSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
@@ -239,7 +272,9 @@ fun LogScreen(
 
     fun handleReplacementPicked(date: LocalDate, oldEx: ExerciseEntity, newEx: ExerciseEntity) {
         val loggedCount = setsByDate[date.toString()].orEmpty().count { it.exercise.id == oldEx.id }
-        if (loggedCount > 0) {
+        val strengthSet = setOf(ExerciseType.WEIGHT_REPS, ExerciseType.BODYWEIGHT_REPS)
+        val typesCompatible = oldEx.type == newEx.type || (oldEx.type in strengthSet && newEx.type in strengthSet)
+        if (loggedCount > 0 && typesCompatible) {
             pendingReplaceWithSets = Triple(date, oldEx, newEx)
         } else {
             onReplaceExerciseInDate(date, oldEx.id, newEx, false)
@@ -249,6 +284,7 @@ fun LogScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .clearFocusOnTap()
             .background(RepsColors.Canvas),
     ) {
         // Single-row top bar sized so past dates + Today + Finish + icons never crush at fontScale 1.25+
@@ -269,7 +305,7 @@ fun LogScreen(
                             pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
                         }
                     },
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(42.dp),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
@@ -370,7 +406,7 @@ fun LogScreen(
                 }
                 IconButton(
                     onClick = { showTemplatesSheet = true },
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(42.dp),
                 ) {
                     Icon(
                         imageVector = RepsIcons.Layers,
@@ -380,7 +416,7 @@ fun LogScreen(
                 }
                 IconButton(
                     onClick = { showExerciseSearchSheet = true },
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(42.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
@@ -395,6 +431,8 @@ fun LogScreen(
 
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
+            userScrollEnabled = !isDraggingQueuePill,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -410,15 +448,30 @@ fun LogScreen(
                 explicitActiveExerciseId = activeExerciseIdByDate[pageDate.toString()],
                 isLoggingSet = isLoggingSet,
                 onSelectExercise = { exId -> onSelectExercise(pageDate, exId) },
+                onReorderExerciseByIds = { fromId, toId -> onReorderExerciseInDateByIds(pageDate, fromId, toId) },
+                onDraggingQueueChange = { isDraggingQueuePill = it },
                 onRemoveExerciseFromQueue = { exId -> onRemoveExerciseFromDate(pageDate, exId) },
+                onRequestRemoveExerciseWithSets = { ex, count -> pendingRemoveWithSets = Triple(pageDate, ex, count) },
                 onReplaceExerciseRequest = { ex -> replacingExercise = pageDate to ex },
-                onOpenQueueManager = { showQueueManagerSheet = true },
+                onOpenQueueManager = {
+                    queueManagerInlineUndo = null
+                    showQueueManagerSheet = true
+                },
                 onApplyTemplate = { tpl -> requestTemplateLoad(pageDate, tpl) },
                 onEditTemplate = { tpl ->
                     editingTemplate = tpl
                     showTemplateBuilder = true
                 },
-                onOpenTemplates = { showTemplatesSheet = true },
+                onDuplicateTemplate = onDuplicateTemplate,
+                onDeleteTemplate = onDeleteTemplate,
+                onOpenTemplates = {
+                    if (templates.isEmpty()) {
+                        editingTemplate = null
+                        showTemplateBuilder = true
+                    } else {
+                        showTemplatesSheet = true
+                    }
+                },
                 onOpenAddExercise = { showExerciseSearchSheet = true },
                 onOpenExerciseStats = onOpenExerciseStats,
                 onOpenEditExercise = { ex -> editingExercise = ex },
@@ -426,8 +479,8 @@ fun LogScreen(
                 onOpenPlateCalc = { w -> plateCalcWeightKg = w },
                 onOpenFinishSheet = { showFinishSheet = true },
                 isToday = pageDate == today,
-                onLogSet = { exId, w, r, d, du, dur, comment ->
-                    onLogSet(pageDate, exId, w, r, d, du, dur, comment)
+                onLogSet = { exId, w, r, d, du, dur, comment, onSaved ->
+                    onLogSet(pageDate, exId, w, r, d, du, dur, comment, onSaved)
                 },
                 onEditSet = { editingSet = it },
                 onCommentSet = { commentingSet = it },
@@ -437,10 +490,16 @@ fun LogScreen(
     }
 
     if (showTemplatesSheet) {
+        val currentQueued = queuedByDate[currentDateKey].orEmpty()
+        val loggedIds = currentDaySets.map { it.exercise.id }.toSet()
+        val hasUnlogged = currentQueued.any { it.exerciseId !in loggedIds }
         TemplatesModalSheet(
             templates = templates,
-            canSaveToday = currentDaySets.isNotEmpty() || queuedByDate[currentDateKey].orEmpty().isNotEmpty(),
+            canSaveToday = currentDaySets.isNotEmpty() || currentQueued.isNotEmpty(),
             isToday = selectedDate == today,
+            activeTemplateName = activeTemplateNameByDate[currentDateKey],
+            hasUnloggedExercises = hasUnlogged,
+            hasAnyDayExercises = currentDaySets.isNotEmpty() || currentQueued.isNotEmpty(),
             onDismiss = { showTemplatesSheet = false },
             onSelectTemplate = { tpl ->
                 showTemplatesSheet = false
@@ -456,7 +515,13 @@ fun LogScreen(
                 showTemplatesSheet = false
                 showTemplateBuilder = true
             },
+            onDuplicateTemplate = onDuplicateTemplate,
             onDeleteTemplate = onDeleteTemplate,
+            onReorderTemplates = onReorderTemplates,
+            onClearDayPlan = {
+                onClearUnloggedQueue(selectedDate)
+                showTemplatesSheet = false
+            },
             onSaveTodayAsTemplate = {
                 showTemplatesSheet = false
                 showSaveTodayTemplateDialog = true
@@ -469,6 +534,21 @@ fun LogScreen(
                 showTemplatesSheet = false
                 onExportTemplatesCsv()
             },
+            onOpenCsvFormatGuide = {
+                showTemplatesSheet = false
+                showCsvFormatGuide = true
+            },
+        )
+    }
+
+    if (showCsvFormatGuide) {
+        CsvFormatGuideModalSheet(
+            initialTab = CsvFormatTab.TEMPLATES,
+            importableTabs = setOf(CsvFormatTab.TEMPLATES),
+            onDismiss = { showCsvFormatGuide = false },
+            onImportTab = { tab ->
+                if (tab == CsvFormatTab.TEMPLATES) onImportTemplatesCsv()
+            },
         )
     }
 
@@ -477,6 +557,7 @@ fun LogScreen(
             existing = editingTemplate,
             exercises = exercises,
             allSets = allSets,
+            existingTemplateNames = templates.map { it.template.name },
             onDismiss = { showTemplateBuilder = false },
             onCreateExercise = onCreateExerciseOnly,
             onSave = { id, name, hex, items ->
@@ -502,6 +583,7 @@ fun LogScreen(
         ExerciseSearchModalSheet(
             exercises = exercises,
             allSets = allSets,
+            allExercisesIncludingArchived = allExercisesIncludingArchived,
             todayExerciseIds = todayExerciseIds,
             onDismiss = { showExerciseSearchSheet = false },
             onSelectExercise = { ex ->
@@ -512,6 +594,9 @@ fun LogScreen(
                 onCreateAndAddExercise(selectedDate, name, category, type)
                 showExerciseSearchSheet = false
             },
+            onEditExercise = onUpdateExercise,
+            onSetExerciseArchived = onSetExerciseArchived,
+            onDeleteUnusedExercise = onDeleteUnusedExercise,
         )
     }
 
@@ -574,6 +659,35 @@ fun LogScreen(
         )
     }
 
+    pendingRemoveWithSets?.let { (targetDate, ex, count) ->
+        val setWord = if (count == 1) "1 logged set" else "$count logged sets"
+        AlertDialog(
+            onDismissRequest = { pendingRemoveWithSets = null },
+            containerColor = RepsColors.Surface,
+            title = { Text("Remove ${ex.name}?") },
+            text = {
+                Text(
+                    text = "Deletes $setWord on this day and removes ${ex.name} from the queue. You can undo right after.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RepsColors.TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRemoveWithSets = null
+                        onRemoveExerciseWithSetsFromDate(targetDate, ex.id) { _, _ -> }
+                    },
+                ) {
+                    Text("Remove", color = RepsColors.Alert)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveWithSets = null }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showQueueManagerSheet) {
         val exerciseById = remember(exercises, templates) {
             buildMap {
@@ -604,13 +718,35 @@ fun LogScreen(
             entries = currentQueueEntries,
             loggedCountsByExerciseId = setCountsByEx,
             isToday = selectedDate == today,
-            onDismiss = { showQueueManagerSheet = false },
+            onDismiss = {
+                showQueueManagerSheet = false
+                queueManagerInlineUndo = null
+            },
             onMove = { from, to -> onReorderExerciseInDate(selectedDate, from, to) },
+            onMoveByIds = { fromId, toId -> onReorderExerciseInDateByIds(selectedDate, fromId, toId) },
             onReplace = { ex ->
                 showQueueManagerSheet = false
                 replacingExercise = selectedDate to ex
             },
-            onRemove = { exId -> onRemoveExerciseFromDate(selectedDate, exId) },
+            onRemove = { exId ->
+                val removedName = currentQueueEntries.firstOrNull { it.first.id == exId }?.first?.name ?: "exercise"
+                onRemoveExerciseWithSetsFromDate(selectedDate, exId) { _, undoAction ->
+                    queueManagerInlineUndo = "Removed $removedName" to {
+                        undoAction()
+                        queueManagerInlineUndo = null
+                    }
+                }
+            },
+            onRemoveWithSets = { ex ->
+                onRemoveExerciseWithSetsFromDate(selectedDate, ex.id) { label, undoAction ->
+                    queueManagerInlineUndo = label to {
+                        undoAction()
+                        queueManagerInlineUndo = null
+                    }
+                }
+            },
+            inlineUndoLabel = queueManagerInlineUndo?.first,
+            onInlineUndo = queueManagerInlineUndo?.second,
             onClearUnlogged = {
                 onClearUnloggedQueue(selectedDate)
                 showQueueManagerSheet = false
@@ -640,6 +776,7 @@ fun LogScreen(
         PlateCalculatorDialog(
             targetWeightKg = weight,
             defaultBarWeightKg = barbellWeightKg,
+            onSetBarbellWeightKg = onSetBarbellWeightKg,
             onDismiss = { plateCalcWeightKg = null },
         )
     }
@@ -649,8 +786,8 @@ fun LogScreen(
         EditExerciseDialog(
             exercise = freshEx,
             onDismiss = { editingExercise = null },
-            onSave = { newName, newCategory, newType ->
-                onUpdateExercise(freshEx.id, newName, newCategory, newType)
+            onSave = { newName, newCategory, newType, newNotes ->
+                onUpdateExercise(freshEx.id, newName, newCategory, newType, newNotes)
                 editingExercise = null
             },
         )
@@ -701,6 +838,7 @@ fun LogScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DayWorkoutPage(
     date: LocalDate,
@@ -712,11 +850,16 @@ private fun DayWorkoutPage(
     explicitActiveExerciseId: Long?,
     isLoggingSet: Boolean,
     onSelectExercise: (Long) -> Unit,
+    onReorderExerciseByIds: (Long, Long) -> Unit = { _, _ -> },
+    onDraggingQueueChange: (Boolean) -> Unit = {},
     onRemoveExerciseFromQueue: (Long) -> Unit,
+    onRequestRemoveExerciseWithSets: (ExerciseEntity, Int) -> Unit = { _, _ -> },
     onReplaceExerciseRequest: (ExerciseEntity) -> Unit = {},
     onOpenQueueManager: () -> Unit = {},
     onApplyTemplate: (TemplateWithExercises) -> Unit,
     onEditTemplate: (TemplateWithExercises) -> Unit = {},
+    onDuplicateTemplate: (TemplateWithExercises) -> Unit = {},
+    onDeleteTemplate: (TemplateEntity) -> Unit = {},
     onOpenTemplates: () -> Unit,
     onOpenAddExercise: () -> Unit,
     onOpenExerciseStats: (Long) -> Unit,
@@ -733,6 +876,7 @@ private fun DayWorkoutPage(
         distanceUnit: String?,
         durationSec: Int?,
         comment: String?,
+        onSaved: (isPr: Boolean) -> Unit,
     ) -> Unit,
     onEditSet: (WorkoutSetEntity) -> Unit,
     onCommentSet: (WorkoutSetEntity) -> Unit,
@@ -740,6 +884,9 @@ private fun DayWorkoutPage(
 ) {
     val dateKey = date.toString()
     val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
     @OptIn(ExperimentalLayoutApi::class)
     val imeVisible = WindowInsets.isImeVisible
     val exerciseById = remember(exercises, templates) {
@@ -771,6 +918,8 @@ private fun DayWorkoutPage(
             templates = templates,
             onApplyTemplate = onApplyTemplate,
             onEditTemplate = onEditTemplate,
+            onDuplicateTemplate = onDuplicateTemplate,
+            onDeleteTemplate = onDeleteTemplate,
             onOpenTemplates = onOpenTemplates,
             onOpenAddExercise = onOpenAddExercise,
         )
@@ -784,8 +933,16 @@ private fun DayWorkoutPage(
     val (activeExercise, activeSlot) = queueEntries[activeIndex]
 
     val queueRowState = rememberLazyListState()
+    val horizontalReorderState = rememberHorizontalReorderState(queueRowState) { fromKey, toKey ->
+        val fromId = fromKey as? Long ?: return@rememberHorizontalReorderState
+        val toId = toKey as? Long ?: return@rememberHorizontalReorderState
+        onReorderExerciseByIds(fromId, toId)
+    }
+    LaunchedEffect(horizontalReorderState.isDragging) {
+        onDraggingQueueChange(horizontalReorderState.isDragging)
+    }
     LaunchedEffect(activeIndex) {
-        if (activeIndex in queueEntries.indices) {
+        if (!horizontalReorderState.isDragging && activeIndex in queueEntries.indices) {
             queueRowState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
         }
     }
@@ -802,7 +959,8 @@ private fun DayWorkoutPage(
     }
     val seedSet = todaySetsForActive.lastOrNull() ?: priorLastSet
 
-    var weightText by remember(activeExercise.id, dateKey) {
+    var hasUserEditedInputs by remember(activeExercise.id, dateKey, activeExercise.type) { mutableStateOf(false) }
+    var weightText by rememberSaveable(activeExercise.id, dateKey, activeExercise.type) {
         mutableStateOf(
             when (activeExercise.type) {
                 ExerciseType.BODYWEIGHT_REPS -> seedSet?.weightKg?.takeIf { it > 0.0 }?.let(::formatKgCompact).orEmpty()
@@ -810,20 +968,70 @@ private fun DayWorkoutPage(
             },
         )
     }
-    var repsText by remember(activeExercise.id, dateKey) {
+    var repsText by rememberSaveable(activeExercise.id, dateKey, activeExercise.type) {
         mutableStateOf((seedSet?.reps ?: activeSlot.targetReps)?.toString().orEmpty())
     }
-    var distanceText by remember(activeExercise.id, dateKey) {
-        mutableStateOf(seedSet?.distance?.let(::formatDistanceCompact).orEmpty())
+    var distanceText by rememberSaveable(activeExercise.id, dateKey, activeExercise.type) {
+        mutableStateOf(seedSet?.distance?.takeIf { it > 0.0 }?.let(::formatDistanceCompact).orEmpty())
     }
-    var distanceUnit by remember(activeExercise.id, dateKey) {
-        mutableStateOf(seedSet?.distanceUnit ?: "km")
+    var distanceUnit by rememberSaveable(activeExercise.id, dateKey, activeExercise.type) {
+        mutableStateOf(seedSet?.distanceUnit?.takeIf { it.isNotBlank() } ?: "km")
     }
-    var timeText by remember(activeExercise.id, dateKey) {
+    var timeText by rememberSaveable(activeExercise.id, dateKey, activeExercise.type) {
         mutableStateOf(seedSet?.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty())
     }
+
+    // Sync untouched prefill inputs when allSets finishes loading after cold start or when the latest set is edited.
+    LaunchedEffect(
+        seedSet?.id,
+        seedSet?.weightKg,
+        seedSet?.reps,
+        seedSet?.distance,
+        seedSet?.distanceUnit,
+        seedSet?.durationSec,
+        activeExercise.type,
+        activeSlot.targetReps,
+    ) {
+        if (!hasUserEditedInputs) {
+            weightText = when (activeExercise.type) {
+                ExerciseType.BODYWEIGHT_REPS -> seedSet?.weightKg?.takeIf { it > 0.0 }?.let(::formatKgCompact).orEmpty()
+                else -> seedSet?.weightKg?.let(::formatKgCompact).orEmpty()
+            }
+            repsText = (seedSet?.reps ?: activeSlot.targetReps)?.toString().orEmpty()
+            distanceText = seedSet?.distance?.takeIf { it > 0.0 }?.let(::formatDistanceCompact).orEmpty()
+            distanceUnit = seedSet?.distanceUnit?.takeIf { it.isNotBlank() } ?: "km"
+            timeText = seedSet?.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty()
+        }
+    }
+
     var showHistorySheet by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
     var headerMenuExpanded by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
+    var contextQueueExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
+    var contextSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
+
+    val secondFieldFocus = remember(activeExercise.id, dateKey, activeExercise.type) { FocusRequester() }
+
+    fun copySetIntoInputs(copied: WorkoutSetEntity) {
+        hasUserEditedInputs = true
+        when (activeExercise.type) {
+            ExerciseType.WEIGHT_REPS -> {
+                copied.weightKg?.let { weightText = formatKgCompact(it) }
+                copied.reps?.let { repsText = it.toString() }
+            }
+            ExerciseType.BODYWEIGHT_REPS -> {
+                weightText = copied.weightKg?.takeIf { it > 0.0 }?.let(::formatKgCompact).orEmpty()
+                copied.reps?.let { repsText = it.toString() }
+            }
+            ExerciseType.DISTANCE_TIME -> {
+                distanceText = copied.distance?.takeIf { it > 0.0 }?.let(::formatDistanceCompact).orEmpty()
+                copied.distanceUnit?.takeIf { it.isNotBlank() }?.let { distanceUnit = it }
+                timeText = copied.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty()
+            }
+            ExerciseType.TIME -> {
+                copied.durationSec?.let { timeText = FitNotesCsv.formatDurationCompact(it) }
+            }
+        }
+    }
 
     val parsedWeight = weightText.replace(',', '.').trim().toDoubleOrNull()
         ?.takeIf { it.isFinite() && it in 0.0..MAX_WORKOUT_WEIGHT_KG }
@@ -847,7 +1055,20 @@ private fun DayWorkoutPage(
 
     fun submitSet() {
         if (!canSave) return
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        focusManager.clearFocus(force = false)
+        keyboardController?.hide()
+        hasUserEditedInputs = false
+        val onSaved: (Boolean) -> Unit = { isPr ->
+            if (isPr) {
+                scope.launch {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    delay(90L)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            }
+        }
+        val cleanDist = parsedDistance?.takeIf { it > 0.0 }
         when (activeExercise.type) {
             ExerciseType.WEIGHT_REPS -> onLogSet(
                 activeExercise.id,
@@ -857,6 +1078,7 @@ private fun DayWorkoutPage(
                 null,
                 null,
                 null,
+                onSaved,
             )
             ExerciseType.BODYWEIGHT_REPS -> onLogSet(
                 activeExercise.id,
@@ -866,15 +1088,17 @@ private fun DayWorkoutPage(
                 null,
                 null,
                 null,
+                onSaved,
             )
             ExerciseType.DISTANCE_TIME -> onLogSet(
                 activeExercise.id,
                 null,
                 null,
-                parsedDistance,
-                if (parsedDistance != null) distanceUnit else null,
+                cleanDist,
+                if (cleanDist != null) distanceUnit else null,
                 parsedDuration,
                 null,
+                onSaved,
             )
             ExerciseType.TIME -> onLogSet(
                 activeExercise.id,
@@ -884,6 +1108,7 @@ private fun DayWorkoutPage(
                 null,
                 parsedDuration,
                 null,
+                onSaved,
             )
         }
     }
@@ -891,18 +1116,19 @@ private fun DayWorkoutPage(
     Column(
         modifier = Modifier.fillMaxSize(),
     ) {
-        // Exercise Queue Strip (grows gracefully at high fontScale)
+        // Exercise Queue Strip: tap to switch, hold + slide horizontally to reorder, hold + lift for quick options
         LazyRow(
             state = queueRowState,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                .heightIn(min = 50.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items(queueEntries, key = { it.first.id }) { (exercise, slot) ->
                 val isSelected = exercise.id == activeExercise.id
+                val isDraggingThis = horizontalReorderState.draggingKey == exercise.id
                 val loggedCount = daySets.count { it.exercise.id == exercise.id }
                 val targetMet = slot.targetSets != null && loggedCount >= slot.targetSets
                 val progress = when {
@@ -912,24 +1138,33 @@ private fun DayWorkoutPage(
                 }
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 34.dp)
-                        .widthIn(max = 176.dp)
+                        .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                        .horizontalLongPressDragOrMenu(
+                            state = horizontalReorderState,
+                            key = exercise.id,
+                            onTap = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectExercise(exercise.id)
+                            },
+                            onOpenMenu = { contextQueueExercise = exercise },
+                        )
+                        .heightIn(min = 38.dp)
+                        .widthIn(max = 184.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSelected) RepsColors.SurfaceRaised else RepsColors.Surface)
+                        .background(if (isSelected || isDraggingThis) RepsColors.SurfaceRaised else RepsColors.Surface)
                         .border(
-                            width = 1.dp,
-                            color = if (isSelected) RepsColors.Accent else RepsColors.Border,
+                            width = if (isDraggingThis) 1.5.dp else 1.dp,
+                            color = if (isSelected || isDraggingThis) RepsColors.Accent else RepsColors.Border,
                             shape = RoundedCornerShape(8.dp),
                         )
-                        .clickable { onSelectExercise(exercise.id) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
                         text = exercise.name,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (isSelected) RepsColors.TextPrimary else RepsColors.TextSecondary,
+                        color = if (isSelected || isDraggingThis) RepsColors.TextPrimary else RepsColors.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -963,7 +1198,7 @@ private fun DayWorkoutPage(
                 .weight(1f)
                 .padding(horizontal = 12.dp),
         ) {
-            // Single-line Exercise Header Row (exact 52.dp at 1.0x, expands cleanly at high fontScale)
+            // Single-line Exercise Header Row with prominent template rep range + 44dp action targets
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -976,7 +1211,13 @@ private fun DayWorkoutPage(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { onOpenExerciseNotes(activeExercise) }
+                        .combinedClickable(
+                            onClick = { onOpenExerciseNotes(activeExercise) },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                contextQueueExercise = activeExercise
+                            },
+                        )
                         .padding(end = 4.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -991,23 +1232,31 @@ private fun DayWorkoutPage(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         val targetLabel = activeSlot.formatTargetScheme(activeExercise.type)
-                        val baseSubtitle = listOfNotNull(
+                        if (targetLabel != null) {
+                            TabularText(
+                                text = targetLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = RepsColors.Accent,
+                            )
+                        }
+                        val secondaryBits = listOfNotNull(
                             if (targetLabel == null || priorTopLabel == null) activeExercise.category else null,
-                            targetLabel,
                             priorTopLabel,
                         ).joinToString(" · ")
-                        TabularText(
-                            text = baseSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RepsColors.TextMuted,
-                            maxLines = 2,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
+                        if (secondaryBits.isNotEmpty()) {
+                            TabularText(
+                                text = if (targetLabel != null) "· $secondaryBits" else secondaryBits,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RepsColors.TextMuted,
+                                maxLines = 1,
+                            )
+                        }
                         if (activeExercise.notes.isNotBlank()) {
                             Text(
                                 text = "· Cue",
@@ -1019,14 +1268,14 @@ private fun DayWorkoutPage(
                     }
                 }
 
-                // Compact 38.dp action buttons: Replace + History + Overflow Menu
+                // 44.dp touch action buttons: Replace + History + Overflow Menu
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     IconButton(
                         onClick = { onReplaceExerciseRequest(activeExercise) },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = RepsIcons.SwapHoriz,
@@ -1037,7 +1286,7 @@ private fun DayWorkoutPage(
                     }
                     IconButton(
                         onClick = { showHistorySheet = true },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = RepsIcons.History,
@@ -1049,7 +1298,7 @@ private fun DayWorkoutPage(
                     Box {
                         IconButton(
                             onClick = { headerMenuExpanded = true },
-                            modifier = Modifier.size(38.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
@@ -1070,15 +1319,26 @@ private fun DayWorkoutPage(
                                     onReplaceExerciseRequest(activeExercise)
                                 },
                             )
-                            if (todaySetsForActive.isEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text("Remove from Day", color = RepsColors.Alert) },
-                                    onClick = {
-                                        headerMenuExpanded = false
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (todaySetsForActive.isEmpty()) {
+                                            "Remove from Day"
+                                        } else {
+                                            "Remove Exercise & ${todaySetsForActive.size} Sets"
+                                        },
+                                        color = RepsColors.Alert,
+                                    )
+                                },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    if (todaySetsForActive.isEmpty()) {
                                         onRemoveExerciseFromQueue(activeExercise.id)
-                                    },
-                                )
-                            }
+                                    } else {
+                                        onRequestRemoveExerciseWithSets(activeExercise, todaySetsForActive.size)
+                                    }
+                                },
+                            )
                             if (queueEntries.size > 1) {
                                 DropdownMenuItem(
                                     text = { Text("Reorder / Manage Day") },
@@ -1142,29 +1402,39 @@ private fun DayWorkoutPage(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val repRangePlaceholder = activeSlot.formatRepRange().orEmpty()
                 when (activeExercise.type) {
                     ExerciseType.WEIGHT_REPS -> {
                         LabeledNumericBox(
                             label = "Weight (kg)",
                             value = weightText,
-                            onValueChange = { weightText = it },
+                            onValueChange = {
+                                hasUserEditedInputs = true
+                                weightText = it
+                            },
                             isError = weightText.isNotBlank() && parsedWeight == null,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
                                 imeAction = ImeAction.Next,
                             ),
+                            keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
                             modifier = Modifier.weight(0.39f),
                         )
                         LabeledNumericBox(
                             label = "Reps",
                             value = repsText,
-                            onValueChange = { repsText = it },
+                            onValueChange = {
+                                hasUserEditedInputs = true
+                                repsText = it
+                            },
+                            placeholder = repRangePlaceholder,
                             isError = repsText.isNotBlank() && parsedReps == null,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Number,
                                 imeAction = ImeAction.Done,
                             ),
                             keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            focusRequester = secondFieldFocus,
                             modifier = Modifier.weight(0.28f),
                         )
                     }
@@ -1173,24 +1443,34 @@ private fun DayWorkoutPage(
                         LabeledNumericBox(
                             label = "Reps",
                             value = repsText,
-                            onValueChange = { repsText = it },
+                            onValueChange = {
+                                hasUserEditedInputs = true
+                                repsText = it
+                            },
+                            placeholder = repRangePlaceholder,
                             isError = repsText.isNotBlank() && parsedReps == null,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Number,
                                 imeAction = ImeAction.Next,
                             ),
+                            keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
                             modifier = Modifier.weight(0.39f),
                         )
                         LabeledNumericBox(
                             label = "Added (kg)",
                             value = weightText,
-                            onValueChange = { weightText = it },
+                            onValueChange = {
+                                hasUserEditedInputs = true
+                                weightText = it
+                            },
+                            placeholder = "0",
                             isError = weightText.isNotBlank() && parsedWeight == null,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
                                 imeAction = ImeAction.Done,
                             ),
                             keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            focusRequester = secondFieldFocus,
                             modifier = Modifier.weight(0.28f),
                         )
                     }
@@ -1199,16 +1479,21 @@ private fun DayWorkoutPage(
                         LabeledNumericBox(
                             label = "Distance ($distanceUnit)",
                             value = distanceText,
-                            onValueChange = { distanceText = it },
+                            onValueChange = {
+                                hasUserEditedInputs = true
+                                distanceText = it
+                            },
                             isError = distanceText.isNotBlank() && parsedDistance == null,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
                                 imeAction = ImeAction.Next,
                             ),
+                            keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
                             modifier = Modifier.weight(0.32f),
                         )
                         OutlinedButton(
                             onClick = {
+                                hasUserEditedInputs = true
                                 val currentVal = distanceText.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
                                 val metersFactor = when (distanceUnit.lowercase(Locale.ROOT)) {
                                     "km" -> 1000.0
@@ -1218,22 +1503,27 @@ private fun DayWorkoutPage(
                                     "yd" -> 0.9144
                                     else -> 1.0
                                 }
-                                val targetUnit = if (distanceUnit.equals("km", ignoreCase = true)) "m" else "km"
+                                val targetUnit = when (distanceUnit.lowercase(Locale.ROOT)) {
+                                    "km" -> "m"
+                                    "m" -> "mi"
+                                    else -> "km"
+                                }
                                 distanceUnit = targetUnit
-                                if (currentVal != null) {
+                                if (currentVal != null && currentVal > 0.0) {
                                     val meters = currentVal * metersFactor
-                                    distanceText = if (targetUnit == "m") {
-                                        formatDistanceCompact(meters)
-                                    } else {
-                                        formatDistanceCompact(meters / 1000.0)
+                                    val converted = when (targetUnit) {
+                                        "m" -> meters
+                                        "mi" -> meters / 1609.344
+                                        else -> meters / 1000.0
                                     }
+                                    distanceText = formatDistanceCompact(converted)
                                 }
                             },
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, RepsColors.BorderStrong),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 44.dp)
+                                .defaultMinSize(minWidth = 48.dp)
                                 .height(48.dp),
                         ) {
                             Text(distanceUnit, color = RepsColors.TextSecondary, maxLines = 1)
@@ -1241,10 +1531,15 @@ private fun DayWorkoutPage(
                         LabeledNumericBox(
                             label = "Time (MM:SS)",
                             value = timeText,
-                            onValueChange = { timeText = it },
+                            onValueChange = {
+                                hasUserEditedInputs = true
+                                timeText = it
+                            },
+                            placeholder = "0:38",
                             isError = timeText.isNotBlank() && parsedDuration == null,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            focusRequester = secondFieldFocus,
                             modifier = Modifier.weight(0.32f),
                         )
                     }
@@ -1253,7 +1548,11 @@ private fun DayWorkoutPage(
                         LabeledNumericBox(
                             label = "Time (MM:SS)",
                             value = timeText,
-                            onValueChange = { timeText = it },
+                            onValueChange = {
+                                hasUserEditedInputs = true
+                                timeText = it
+                            },
+                            placeholder = "0:38",
                             isError = timeText.isNotBlank() && parsedDuration == null,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { submitSet() }),
@@ -1311,11 +1610,16 @@ private fun DayWorkoutPage(
                     text = inputValidationError,
                     style = MaterialTheme.typography.bodySmall,
                     color = RepsColors.Alert,
-                    modifier = Modifier.padding(bottom = 8.dp),
+                    modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
+            HorizontalDivider(
+                color = RepsColors.Border,
+                thickness = 1.dp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
 
-            // Single-container Sets Table with crisp 1.dp hairlines (zero double borders, notes collapsed)
+            // Per-set animated LazyColumn styled as one clean flat container (press-and-hold opens options)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1333,10 +1637,14 @@ private fun DayWorkoutPage(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = RepsColors.TextSecondary,
                             )
-                            if (priorTopLabel != null) {
+                            val targetScheme = activeSlot.formatTargetScheme(activeExercise.type)
+                            if (targetScheme != null || priorTopLabel != null) {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 TabularText(
-                                    text = priorTopLabel,
+                                    text = listOfNotNull(
+                                        targetScheme?.let { "Target $it" },
+                                        priorTopLabel,
+                                    ).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = RepsColors.TextMuted,
                                 )
@@ -1344,10 +1652,14 @@ private fun DayWorkoutPage(
                         }
                     }
                 } else {
-                    item(key = "sets_card") {
-                        FlatCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(0.dp),
+                    item(key = "sets_header") {
+                        val headerShape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(headerShape)
+                                .background(RepsColors.Surface, headerShape)
+                                .border(1.dp, RepsColors.Border, headerShape),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1369,28 +1681,47 @@ private fun DayWorkoutPage(
                                     )
                                 }
                             }
-                            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                        }
+                    }
 
-                            todaySetsForActive.forEachIndexed { idx, set ->
-                                LoggedSetRow(
-                                    setNumber = idx + 1,
-                                    set = set,
-                                    exerciseType = activeExercise.type,
-                                    onEdit = { onEditSet(set) },
-                                    onComment = { onCommentSet(set) },
-                                    onDelete = { onDeleteSet(set) },
-                                )
-                                if (idx < todaySetsForActive.lastIndex) {
-                                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-                                }
-                            }
+                    itemsIndexed(todaySetsForActive, key = { _, s -> s.id }) { idx, set ->
+                        val isLast = idx == todaySetsForActive.lastIndex
+                        val rowShape = if (isLast) {
+                            RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp)
+                        } else {
+                            RoundedCornerShape(0.dp)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem()
+                                .clip(rowShape)
+                                .background(RepsColors.Surface, rowShape)
+                                .border(1.dp, RepsColors.Border, rowShape),
+                        ) {
+                            LoggedSetRow(
+                                setNumber = idx + 1,
+                                set = set,
+                                exerciseType = activeExercise.type,
+                                onEdit = { onEditSet(set) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextSet = set
+                                },
+                                onComment = { onCommentSet(set) },
+                                onCopyToInputs = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    copySetIntoInputs(set)
+                                },
+                                onDelete = { onDeleteSet(set) },
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Pinned Prev / Next Exercise Bar — hides while soft keyboard is open to maximize visible sets
+        // Pinned Prev / Next Exercise Bar with 48.dp buttons + thumb-zone Queue Manager button
         if (queueEntries.size > 1 && !imeVisible) {
             val prevEntry = queueEntries.getOrNull(activeIndex - 1)?.first
             val nextEntry = queueEntries.getOrNull(activeIndex + 1)?.first
@@ -1398,21 +1729,26 @@ private fun DayWorkoutPage(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp)
+                    .heightIn(min = 58.dp)
                     .background(RepsColors.Surface)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedButton(
-                    onClick = { prevEntry?.let { onSelectExercise(it.id) } },
+                    onClick = {
+                        prevEntry?.let {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectExercise(it.id)
+                        }
+                    },
                     enabled = prevEntry != null,
                     shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, if (prevEntry != null) RepsColors.BorderStrong else RepsColors.Border),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 38.dp),
+                        .heightIn(min = 48.dp),
                 ) {
                     if (prevEntry != null) {
                         Text(
@@ -1439,21 +1775,42 @@ private fun DayWorkoutPage(
                     }
                 }
 
-                TabularText(
-                    text = "${activeIndex + 1}/${queueEntries.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = RepsColors.TextMuted,
-                )
+                // One-handed thumb-zone trigger for Day Queue Manager (drag-reorder, swap, remove, clear)
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 52.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(RepsColors.Canvas)
+                        .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenQueueManager()
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TabularText(
+                        text = "${activeIndex + 1}/${queueEntries.size}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = RepsColors.Accent,
+                    )
+                }
 
                 OutlinedButton(
-                    onClick = { nextEntry?.let { onSelectExercise(it.id) } },
+                    onClick = {
+                        nextEntry?.let {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectExercise(it.id)
+                        }
+                    },
                     enabled = nextEntry != null,
                     shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, if (nextEntry != null) RepsColors.BorderStrong else RepsColors.Border),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 38.dp),
+                        .heightIn(min = 48.dp),
                 ) {
                     if (nextEntry != null) {
                         Text(
@@ -1483,6 +1840,96 @@ private fun DayWorkoutPage(
         }
     }
 
+    contextQueueExercise?.let { targetEx ->
+        val loggedCount = daySets.count { it.exercise.id == targetEx.id }
+        ContextActionSheet(
+            title = targetEx.name,
+            subtitle = listOfNotNull(
+                targetEx.category,
+                if (loggedCount > 0) "$loggedCount sets logged" else null,
+            ).joinToString(" · "),
+            onDismiss = { contextQueueExercise = null },
+            actions = buildList {
+                add(
+                    ContextActionItem(
+                        label = "Replace Exercise",
+                        icon = RepsIcons.SwapHoriz,
+                        onClick = { onReplaceExerciseRequest(targetEx) },
+                    ),
+                )
+                add(
+                    ContextActionItem(
+                        label = "Edit Exercise & Cue",
+                        icon = Icons.Rounded.Edit,
+                        onClick = { onOpenEditExercise(targetEx) },
+                    ),
+                )
+                add(
+                    ContextActionItem(
+                        label = "Exercise History & Stats",
+                        icon = RepsIcons.History,
+                        onClick = { onOpenExerciseStats(targetEx.id) },
+                    ),
+                )
+                if (queueEntries.size > 1) {
+                    add(
+                        ContextActionItem(
+                            label = "Reorder / Manage Day",
+                            icon = RepsIcons.DragHandle,
+                            onClick = { onOpenQueueManager() },
+                        ),
+                    )
+                }
+                add(
+                    ContextActionItem(
+                        label = if (loggedCount == 0) "Remove from Day" else "Remove Exercise & $loggedCount Sets",
+                        icon = Icons.Rounded.Delete,
+                        destructive = true,
+                        onClick = {
+                            if (loggedCount == 0) {
+                                onRemoveExerciseFromQueue(targetEx.id)
+                            } else {
+                                onRequestRemoveExerciseWithSets(targetEx, loggedCount)
+                            }
+                        },
+                    ),
+                )
+            },
+        )
+    }
+
+    contextSet?.let { set ->
+        val hasNote = !set.comment.isNullOrBlank()
+        ContextActionSheet(
+            title = formatSetPrimaryLabel(set, activeExercise.type),
+            subtitle = set.comment?.takeIf { it.isNotBlank() },
+            onDismiss = { contextSet = null },
+            actions = listOf(
+                ContextActionItem(
+                    label = "Edit Set",
+                    icon = Icons.Rounded.Edit,
+                    onClick = { onEditSet(set) },
+                ),
+                ContextActionItem(
+                    label = if (hasNote) "View / Edit Note" else "Add Note",
+                    icon = RepsIcons.Chat,
+                    onClick = { onCommentSet(set) },
+                ),
+                ContextActionItem(
+                    label = "Copy to Inputs",
+                    icon = RepsIcons.ContentCopy,
+                    onClick = { copySetIntoInputs(set) },
+                ),
+                ContextActionItem(
+                    label = "Delete Set",
+                    icon = Icons.Rounded.Delete,
+                    destructive = true,
+                    onClick = { onDeleteSet(set) },
+                ),
+            ),
+        )
+    }
+
     if (showHistorySheet) {
         ExerciseHistoryModalSheet(
             exercise = activeExercise,
@@ -1494,24 +1941,7 @@ private fun DayWorkoutPage(
                 onOpenExerciseNotes(activeExercise)
             },
             onCopySetToInput = { copied ->
-                when (activeExercise.type) {
-                    ExerciseType.WEIGHT_REPS -> {
-                        copied.weightKg?.let { weightText = formatKgCompact(it) }
-                        copied.reps?.let { repsText = it.toString() }
-                    }
-                    ExerciseType.BODYWEIGHT_REPS -> {
-                        weightText = copied.weightKg?.takeIf { it > 0.0 }?.let(::formatKgCompact).orEmpty()
-                        copied.reps?.let { repsText = it.toString() }
-                    }
-                    ExerciseType.DISTANCE_TIME -> {
-                        distanceText = copied.distance?.takeIf { it > 0.0 }?.let(::formatDistanceCompact).orEmpty()
-                        copied.distanceUnit?.takeIf { it.isNotBlank() }?.let { distanceUnit = it }
-                        timeText = copied.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty()
-                    }
-                    ExerciseType.TIME -> {
-                        copied.durationSec?.let { timeText = FitNotesCsv.formatDurationCompact(it) }
-                    }
-                }
+                copySetIntoInputs(copied)
                 showHistorySheet = false
             },
             onOpenFullStats = {
@@ -1522,13 +1952,37 @@ private fun DayWorkoutPage(
     }
 }
 
+private fun formatSetPrimaryLabel(set: WorkoutSetEntity, exerciseType: ExerciseType): String =
+    when (exerciseType) {
+        ExerciseType.DISTANCE_TIME, ExerciseType.TIME -> {
+            val d = set.distance?.takeIf { it > 0.0 }?.let {
+                "${formatDistanceCompact(it)} ${set.distanceUnit.orEmpty()}".trim()
+            }
+            val t = set.durationSec?.let(FitNotesCsv::formatDurationCompact)
+            listOfNotNull(d, t).joinToString(" · ").ifEmpty { "Logged" }
+        }
+        ExerciseType.BODYWEIGHT_REPS -> {
+            val w = set.weightKg ?: 0.0
+            if (w > 0.0) "Bodyweight + ${formatKgCompact(w)} kg × ${set.reps ?: 0}"
+            else "Bodyweight × ${set.reps ?: 0}"
+        }
+        ExerciseType.WEIGHT_REPS -> {
+            val w = set.weightKg ?: 0.0
+            if (w > 0.0) "${formatKgCompact(w)} kg × ${set.reps ?: 0}"
+            else "Bodyweight × ${set.reps ?: 0}"
+        }
+    }
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LoggedSetRow(
     setNumber: Int,
     set: WorkoutSetEntity,
     exerciseType: ExerciseType,
     onEdit: () -> Unit,
+    onLongClick: () -> Unit,
     onComment: () -> Unit,
+    onCopyToInputs: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember(set.id) { mutableStateOf(false) }
@@ -1536,12 +1990,15 @@ private fun LoggedSetRow(
     val hasPr = set.isE1rmPr || set.isWeightPr || set.isRepPr
     val hasComment = !set.comment.isNullOrBlank()
 
-    // Uniform min 48.dp height — clean in-gym set list (weight × reps, plain PR tag, note, actions)
+    // Uniform min 52.dp height — tap to edit, hold for contextual action sheet, 44dp separated icon targets
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(onClick = onEdit)
+            .heightIn(min = 52.dp)
+            .combinedClickable(
+                onClick = onEdit,
+                onLongClick = onLongClick,
+            )
             .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1558,26 +2015,8 @@ private fun LoggedSetRow(
                 modifier = Modifier.widthIn(min = 20.dp),
             )
 
-            val primaryLabel = when (exerciseType) {
-                ExerciseType.DISTANCE_TIME, ExerciseType.TIME -> {
-                    val d = set.distance?.let { "${formatDistanceCompact(it)} ${set.distanceUnit.orEmpty()}".trim() }
-                    val t = set.durationSec?.let(FitNotesCsv::formatDurationCompact)
-                    listOfNotNull(d, t).joinToString(" · ").ifEmpty { "Logged" }
-                }
-                ExerciseType.BODYWEIGHT_REPS -> {
-                    val w = set.weightKg ?: 0.0
-                    if (w > 0.0) "Bodyweight + ${formatKgCompact(w)} kg × ${set.reps ?: 0}"
-                    else "Bodyweight × ${set.reps ?: 0}"
-                }
-                ExerciseType.WEIGHT_REPS -> {
-                    val w = set.weightKg ?: 0.0
-                    if (w > 0.0) "${formatKgCompact(w)} kg × ${set.reps ?: 0}"
-                    else "Bodyweight × ${set.reps ?: 0}"
-                }
-            }
-
             TabularText(
-                text = primaryLabel,
+                text = formatSetPrimaryLabel(set, exerciseType),
                 style = MaterialTheme.typography.titleMedium,
                 color = RepsColors.TextPrimary,
                 modifier = Modifier.weight(1f, fill = false),
@@ -1586,7 +2025,7 @@ private fun LoggedSetRow(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (hasPr) {
                 FlatPrTag(label = "PR")
@@ -1594,25 +2033,25 @@ private fun LoggedSetRow(
             }
             IconButton(
                 onClick = onComment,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(44.dp),
             ) {
                 Icon(
                     imageVector = RepsIcons.Chat,
                     contentDescription = if (hasComment) "View or edit set note" else "Add set note",
                     tint = if (hasComment) RepsColors.Accent else RepsColors.TextMuted.copy(alpha = 0.7f),
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = "Set actions",
                         tint = RepsColors.TextMuted,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
                 DropdownMenu(
@@ -1635,6 +2074,13 @@ private fun LoggedSetRow(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text("Copy to Inputs") },
+                        onClick = {
+                            menuExpanded = false
+                            onCopyToInputs()
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Delete", color = RepsColors.Alert) },
                         onClick = {
                             menuExpanded = false
@@ -1647,15 +2093,20 @@ private fun LoggedSetRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EmptyDayState(
     templates: List<TemplateWithExercises>,
     onApplyTemplate: (TemplateWithExercises) -> Unit,
     onEditTemplate: (TemplateWithExercises) -> Unit,
+    onDuplicateTemplate: (TemplateWithExercises) -> Unit = {},
+    onDeleteTemplate: (TemplateEntity) -> Unit = {},
     onOpenTemplates: () -> Unit,
     onOpenAddExercise: () -> Unit,
 ) {
     val shortDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+    val haptic = LocalHapticFeedback.current
+    var contextTemplate by remember { mutableStateOf<TemplateWithExercises?>(null) }
 
     Column(
         modifier = Modifier
@@ -1672,7 +2123,7 @@ private fun EmptyDayState(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1681,15 +2132,12 @@ private fun EmptyDayState(
                         style = MaterialTheme.typography.titleMedium,
                         color = RepsColors.TextPrimary,
                     )
-                    Text(
-                        text = "Manage",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = RepsColors.Accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable(onClick = onOpenTemplates)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+                    TextButton(
+                        onClick = onOpenTemplates,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("Manage", color = RepsColors.Accent, fontWeight = FontWeight.Medium)
+                    }
                 }
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
 
@@ -1702,7 +2150,13 @@ private fun EmptyDayState(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onApplyTemplate(tpl) }
+                            .combinedClickable(
+                                onClick = { onApplyTemplate(tpl) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextTemplate = tpl
+                                },
+                            )
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1736,12 +2190,12 @@ private fun EmptyDayState(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .heightIn(min = 34.dp)
+                                        .heightIn(min = 40.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(RepsColors.Canvas)
                                         .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
                                         .clickable { onEditTemplate(tpl) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -1752,12 +2206,12 @@ private fun EmptyDayState(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .heightIn(min = 34.dp)
+                                        .heightIn(min = 40.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(RepsColors.AccentSubtle)
                                         .border(1.dp, RepsColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
                                         .clickable { onApplyTemplate(tpl) }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -1780,7 +2234,7 @@ private fun EmptyDayState(
                                         Text(
                                             text = item.exercise.name,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = RepsColors.TextSecondary,
+                                            color = RepsColors.TextPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
@@ -1788,8 +2242,8 @@ private fun EmptyDayState(
                                         Spacer(modifier = Modifier.width(10.dp))
                                         TabularText(
                                             text = item.templateExercise.formatTargetScheme(item.exercise.type),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = RepsColors.TextMuted,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = RepsColors.Accent,
                                         )
                                     }
                                 }
@@ -1805,6 +2259,23 @@ private fun EmptyDayState(
                     }
                     if (idx < quickTemplates.lastIndex) {
                         HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    }
+                }
+
+                if (templates.size > 5) {
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(onClick = onOpenTemplates),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "View all ${templates.size} templates",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = RepsColors.Accent,
+                        )
                     }
                 }
             }
@@ -1858,6 +2329,66 @@ private fun EmptyDayState(
                 }
             }
         }
+    }
+
+    var templatePendingDelete by remember { mutableStateOf<TemplateEntity?>(null) }
+    contextTemplate?.let { tpl ->
+        ContextActionSheet(
+            title = tpl.template.name,
+            subtitle = if (tpl.orderedItems.size == 1) "1 exercise" else "${tpl.orderedItems.size} exercises",
+            onDismiss = { contextTemplate = null },
+            actions = listOf(
+                ContextActionItem(
+                    label = "Load Template",
+                    icon = RepsIcons.Layers,
+                    onClick = { onApplyTemplate(tpl) },
+                ),
+                ContextActionItem(
+                    label = "Edit Template",
+                    icon = Icons.Rounded.Edit,
+                    onClick = { onEditTemplate(tpl) },
+                ),
+                ContextActionItem(
+                    label = "Duplicate Template",
+                    icon = RepsIcons.ContentCopy,
+                    onClick = { onDuplicateTemplate(tpl) },
+                ),
+                ContextActionItem(
+                    label = "Delete Template",
+                    icon = Icons.Rounded.Delete,
+                    destructive = true,
+                    onClick = { templatePendingDelete = tpl.template },
+                ),
+            ),
+        )
+    }
+
+    templatePendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { templatePendingDelete = null },
+            containerColor = RepsColors.Surface,
+            title = { Text("Delete \"${target.name}\"?") },
+            text = {
+                Text(
+                    text = "This removes the template permanently. Logged workouts are not affected.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RepsColors.TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        templatePendingDelete = null
+                        onDeleteTemplate(target)
+                    },
+                ) {
+                    Text("Delete", color = RepsColors.Alert)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { templatePendingDelete = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 

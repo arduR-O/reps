@@ -387,10 +387,12 @@ object RepsCsvSchemas {
                 return@forEach
             }
 
-            val weightKg = fields.cell(weightKgIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-                ?: fields.cell(weightLbsIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { round2(it * LBS_TO_KG) }
-            val waistCm = fields.cell(waistCmIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-                ?: fields.cell(waistInIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { round2(it * INCH_TO_CM) }
+            val weightKg = fields.cell(weightKgIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it in 20.0..350.0 }
+                ?: fields.cell(weightLbsIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { round2(it * LBS_TO_KG) }?.takeIf { it in 20.0..350.0 }
+            val waistCm = fields.cell(waistCmIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it in 30.0..300.0 }
+                ?: fields.cell(waistInIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { round2(it * INCH_TO_CM) }?.takeIf { it in 30.0..300.0 }
             val sleepStart = fields.cell(startIdx).takeIf { it.isNotEmpty() }?.let(SleepInferenceEngine::parseMinutesOfDay)
             val sleepEnd = fields.cell(endIdx).takeIf { it.isNotEmpty() }?.let(SleepInferenceEngine::parseMinutesOfDay)
             val explicitSleep = fields.cell(sleepIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.1..24.0 }

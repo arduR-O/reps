@@ -3,6 +3,7 @@ package com.cutstepssync.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,13 +27,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,10 +116,21 @@ fun FlatPrTag(
     )
 }
 
+/** Dismiss keyboard and clear focus when tapping empty non-interactive background areas. */
+fun Modifier.clearFocusOnTap(): Modifier = composed {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    pointerInput(focusManager, keyboardController) {
+        detectTapGestures(onTap = {
+            focusManager.clearFocus(force = false)
+            keyboardController?.hide()
+        })
+    }
+}
+
 /**
- * Shared flush 48.dp direct numeric input with external label.
- * Used identically across LogScreen and BodySyncScreen so every numeric entry control
- * aligns flush with action buttons and speaks one visual vocabulary.
+ * Shared flush 48.dp direct numeric input with external label and select-all-on-focus so tapping
+ * a pre-filled weight or rep count replaces it cleanly without repeated Backspace taps.
  */
 @Composable
 fun LabeledNumericBox(
@@ -120,8 +142,20 @@ fun LabeledNumericBox(
     placeholder: String = "",
     isError: Boolean = false,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
+    focusRequester: FocusRequester? = null,
+    selectAllOnFocus: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var pendingSelectAll by remember { mutableStateOf(false) }
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (textFieldValue.text != value) {
+        val clampedCursor = textFieldValue.selection.end.coerceIn(0, value.length)
+        textFieldValue = TextFieldValue(
+            text = value,
+            selection = TextRange(clampedCursor),
+            composition = null,
+        )
+    }
     val borderColor = when {
         isError -> RepsColors.Alert
         focused -> RepsColors.Accent
@@ -141,8 +175,21 @@ fun LabeledNumericBox(
             overflow = TextOverflow.Ellipsis,
         )
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            value = textFieldValue,
+            onValueChange = { next ->
+                val effective = if (pendingSelectAll && next.text == textFieldValue.text && next.selection.collapsed) {
+                    // Preserve select-all across BasicTextField's synchronous tap-up cursor placement on first focus.
+                    pendingSelectAll = false
+                    next.copy(selection = TextRange(0, next.text.length))
+                } else {
+                    if (next.text != textFieldValue.text) pendingSelectAll = false
+                    next
+                }
+                textFieldValue = effective
+                if (effective.text != value) {
+                    onValueChange(effective.text)
+                }
+            },
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = RepsColors.TextPrimary,
@@ -154,7 +201,19 @@ fun LabeledNumericBox(
             keyboardActions = keyboardActions,
             modifier = Modifier
                 .fillMaxWidth()
-                .onFocusChanged { focused = it.isFocused },
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .onFocusChanged { state ->
+                    val newlyFocused = state.isFocused && !focused
+                    focused = state.isFocused
+                    if (!state.isFocused) {
+                        pendingSelectAll = false
+                    } else if (newlyFocused && selectAllOnFocus && textFieldValue.text.isNotEmpty()) {
+                        pendingSelectAll = true
+                        textFieldValue = textFieldValue.copy(
+                            selection = TextRange(0, textFieldValue.text.length),
+                        )
+                    }
+                },
             decorationBox = { innerTextField ->
                 Box(
                     modifier = Modifier
@@ -196,10 +255,11 @@ fun <T> RepsSegmentedControl(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 38.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(RepsColors.Surface)
             .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
@@ -212,7 +272,7 @@ fun <T> RepsSegmentedControl(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 32.dp)
+                    .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(if (isSelected) RepsColors.SurfaceRaised else Color.Transparent)
                     .then(
@@ -222,14 +282,19 @@ fun <T> RepsSegmentedControl(
                             Modifier
                         },
                     )
-                    .clickable { onSelect(option) }
-                    .padding(horizontal = 2.dp, vertical = 5.dp),
+                    .clickable {
+                        if (!isSelected) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(option)
+                        }
+                    }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = labelFor(option),
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
                     color = if (isSelected) RepsColors.Accent else RepsColors.TextSecondary,

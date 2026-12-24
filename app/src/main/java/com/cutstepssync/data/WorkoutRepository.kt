@@ -151,6 +151,8 @@ class WorkoutRepository(
 
     fun observeExercises(): Flow<List<ExerciseEntity>> = exerciseDao.observeActiveExercises()
 
+    fun observeAllExercises(): Flow<List<ExerciseEntity>> = exerciseDao.observeAllExercises()
+
     fun observeAllSetsWithExercise(): Flow<List<WorkoutSetWithExercise>> =
         setDao.observeAllSetsWithExercise()
 
@@ -194,27 +196,60 @@ class WorkoutRepository(
         exerciseDao.update(existing.copy(notes = notes.trim()))
     }
 
-    /** Update an exercise's name, category, and type while guarding against duplicate names. */
+    /** Update an exercise's name, category, type, and optional cue/notes while guarding against duplicate names. */
     suspend fun updateExercise(
         exerciseId: Long,
         name: String,
         category: String,
         type: ExerciseType,
+        notes: String? = null,
     ): ExerciseEntity = withContext(Dispatchers.IO) {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "Exercise name cannot be blank." }
-        val existing = exerciseDao.findById(exerciseId) ?: error("Exercise not found.")
-        val collision = exerciseDao.findByNameIgnoreCase(trimmed)
-        require(collision == null || collision.id == exerciseId) {
-            "An exercise named \"$trimmed\" already exists."
+        db.withTransaction {
+            val existing = exerciseDao.findById(exerciseId) ?: error("Exercise not found.")
+            val collision = exerciseDao.findByNameIgnoreCase(trimmed)
+            require(collision == null || collision.id == exerciseId) {
+                "An exercise named \"$trimmed\" already exists."
+            }
+            val updated = existing.copy(
+                name = trimmed,
+                category = category.trim().ifEmpty { "Other" },
+                type = type,
+                notes = notes?.trim() ?: existing.notes,
+            )
+            exerciseDao.update(updated)
+            if (existing.type != type) {
+                recalculatePrsForExercise(exerciseId)
+            }
+            updated
         }
-        val updated = existing.copy(
-            name = trimmed,
-            category = category.trim().ifEmpty { "Other" },
-            type = type,
-        )
-        exerciseDao.update(updated)
-        updated
+    }
+
+    /** Archive or unarchive an exercise without deleting historical sets. */
+    suspend fun setExerciseArchived(exerciseId: Long, archived: Boolean): ExerciseEntity? =
+        withContext(Dispatchers.IO) {
+            val existing = exerciseDao.findById(exerciseId) ?: return@withContext null
+            val updated = existing.copy(isArchived = archived)
+            exerciseDao.update(updated)
+            updated
+        }
+
+    /** Permanently delete an exercise only when it has zero logged sets and zero template references. */
+    suspend fun deleteUnusedExercise(exerciseId: Long): ExerciseEntity = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val existing = exerciseDao.findById(exerciseId) ?: error("Exercise not found.")
+            val setCount = exerciseDao.countSetsForExercise(exerciseId)
+            require(setCount == 0) {
+                "${existing.name} has $setCount logged sets. Archive it instead to keep history."
+            }
+            val tplCount = exerciseDao.countTemplateRefsForExercise(exerciseId)
+            require(tplCount == 0) {
+                "${existing.name} is used in $tplCount template(s). Remove it from templates or archive it instead."
+            }
+            exerciseDao.delete(existing)
+            existing
+        }
     }
 
     /** Log a new set on [date], recalculate PR flags atomically, and return the saved set. */
@@ -273,6 +308,30 @@ class WorkoutRepository(
         }
     }
 
+    /** Delete all sets logged for one exercise on [date] and return them so Undo can restore atomically. */
+    suspend fun deleteSetsForDateAndExercise(
+        date: String,
+        exerciseId: Long,
+    ): List<WorkoutSetEntity> = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val sets = setDao.getSetsForDateAndExerciseOnce(date, exerciseId)
+            if (sets.isNotEmpty()) {
+                setDao.deleteAll(sets)
+                recalculatePrsForExercise(exerciseId)
+            }
+            sets
+        }
+    }
+
+    /** Restore a batch of deleted sets for one exercise (used by Undo Snackbar) atomically. */
+    suspend fun restoreSets(sets: List<WorkoutSetEntity>) = withContext(Dispatchers.IO) {
+        if (sets.isEmpty()) return@withContext
+        db.withTransaction {
+            setDao.insertAll(sets.map { it.copy(id = 0) })
+            sets.map { it.exerciseId }.distinct().forEach { recalculatePrsForExercise(it) }
+        }
+    }
+
     /**
      * Reassign all sets logged on [date] for [fromExerciseId] to [toExerciseId] atomically,
      * preserving set order and recalculating PR flags for both exercises.
@@ -307,16 +366,73 @@ class WorkoutRepository(
         accentColorHex: String,
         exercises: List<TemplateExerciseEntity>,
     ): Long = withContext(Dispatchers.IO) {
-        val existing = if (id != 0L) templateDao.findById(id) else null
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "Template name cannot be blank." }
+        val allTemplates = templateDao.getAllTemplatesOnce()
+        val collision = allTemplates.firstOrNull {
+            it.name.trim().equals(trimmed, ignoreCase = true) && it.id != id
+        }
+        require(collision == null) { "A template named \"$trimmed\" already exists." }
+        val existing = if (id != 0L) allTemplates.firstOrNull { it.id == id } else null
         val sortOrder = existing?.sortOrder ?: (templateDao.getMaxSortOrder() + 1)
         val template = TemplateEntity(
             id = id,
-            name = name.trim(),
+            name = trimmed,
             accentColorHex = accentColorHex,
             sortOrder = sortOrder,
             lastUsedDate = existing?.lastUsedDate,
         )
         templateDao.saveTemplateWithExercises(template, exercises)
+    }
+
+    /** Persist drag-reordered template sortOrder values atomically. */
+    suspend fun reorderTemplates(orderedIds: List<Long>) = withContext(Dispatchers.IO) {
+        if (orderedIds.isEmpty()) return@withContext
+        db.withTransaction {
+            val byId = templateDao.getAllTemplatesOnce().associateBy { it.id }
+            val reordered = orderedIds.mapIndexedNotNull { idx, id ->
+                byId[id]?.copy(sortOrder = idx)
+            }
+            if (reordered.isNotEmpty()) {
+                templateDao.updateTemplates(reordered)
+            }
+        }
+    }
+
+    /** Duplicate an existing template with a unique `Name (Copy)` suffix. */
+    suspend fun duplicateTemplate(templateId: Long): Long = withContext(Dispatchers.IO) {
+        val source = templateDao.getTemplatesWithExercisesOnce()
+            .firstOrNull { it.template.id == templateId }
+            ?: error("Template not found.")
+        val existingNames = templateDao.getAllTemplatesOnce()
+            .map { it.name.trim().lowercase(Locale.ROOT) }
+            .toSet()
+        var candidate = "${source.template.name.trim()} (Copy)"
+        var n = 2
+        while (candidate.lowercase(Locale.ROOT) in existingNames) {
+            candidate = "${source.template.name.trim()} (Copy $n)"
+            n++
+        }
+        val copiedItems = source.orderedItems.mapIndexed { idx, detail ->
+            detail.templateExercise.copy(id = 0L, templateId = 0L, sortOrder = idx)
+        }
+        saveTemplate(
+            id = 0L,
+            name = candidate,
+            accentColorHex = source.template.accentColorHex,
+            exercises = copiedItems,
+        )
+    }
+
+    /** Restore a previously cleared or deleted body/sleep row (for Undo Snackbar). */
+    suspend fun restoreBodyMetric(date: String, previous: BodyMetricEntity?) = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            if (previous != null) {
+                bodyMetricDao.upsert(previous)
+            } else {
+                bodyMetricDao.getByDate(date)?.let { bodyMetricDao.delete(it) }
+            }
+        }
     }
 
     suspend fun deleteTemplate(template: TemplateEntity) = withContext(Dispatchers.IO) {
@@ -468,6 +584,15 @@ class WorkoutRepository(
             ""
         }
 
+        val configuredUrl = syncPreferences.load().webhookUrl.trim()
+        if (configuredUrl.isEmpty()) {
+            return@withContext WebhookActionOutcome(
+                succeeded = true,
+                message = "Saved locally$hcNote",
+                retryable = false,
+            )
+        }
+
         try {
             val response = webhookClient.postBodyMetric(
                 date = toSave.date,
@@ -540,7 +665,7 @@ class WorkoutRepository(
             updated
         } ?: return@withContext false
 
-        if (syncToWebhook) {
+        if (syncToWebhook && syncPreferences.load().webhookUrl.isNotBlank()) {
             runCatching {
                 val response = webhookClient.postBodyMetric(
                     date = written.date,
@@ -565,6 +690,37 @@ class WorkoutRepository(
         val offset = syncPreferences.load().sleepFallAsleepOffsetMinutes
         val inferred = dataSource.inferSleepForDate(date, offset) ?: return@withContext false
         applyAutoSleepIfAllowed(date.toString(), inferred, syncToWebhook = true)
+    }
+
+    /**
+     * Safely reset a MANUAL sleep record back to AUTO only if UsageStats/Health Connect can
+     * actually infer a valid night for [date]; preserves the existing MANUAL night otherwise.
+     */
+    suspend fun resetSleepToAutoIfAvailable(
+        date: LocalDate,
+        inferOverride: (suspend (LocalDate, Int) -> InferredSleep?)? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val offset = syncPreferences.load().sleepFallAsleepOffsetMinutes
+        val inferred = if (inferOverride != null) {
+            inferOverride(date, offset)
+        } else {
+            val dataSource = AndroidSleepDataSource(context)
+            if (!dataSource.hasUsageAccess()) return@withContext false
+            dataSource.inferSleepForDate(date, offset)
+        } ?: return@withContext false
+
+        val dateKey = date.toString()
+        db.withTransaction {
+            val existing = bodyMetricDao.getByDate(dateKey)
+            val updated = (existing ?: BodyMetricEntity(date = dateKey)).copy(
+                sleepHours = inferred.hours,
+                sleepStartMinutes = inferred.startMinutes,
+                sleepEndMinutes = inferred.endMinutes,
+                sleepSource = "AUTO",
+            )
+            bodyMetricDao.upsert(updated)
+        }
+        true
     }
 
     /**
@@ -1099,6 +1255,13 @@ class WorkoutRepository(
 
     /** POST the full FitNotes CSV to the Apps Script webhook and persist the sync outcome. */
     suspend fun syncWorkoutsWebhook(): WebhookActionOutcome = withContext(Dispatchers.IO) {
+        if (syncPreferences.load().webhookUrl.isBlank()) {
+            return@withContext WebhookActionOutcome(
+                succeeded = true,
+                message = "Saved locally (no webhook configured)",
+                retryable = false,
+            )
+        }
         try {
             val csv = exportFitNotesCsv()
             val response = webhookClient.postWorkoutsCsv(csv)

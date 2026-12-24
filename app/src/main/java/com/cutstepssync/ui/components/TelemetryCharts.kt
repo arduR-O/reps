@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +53,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -1214,8 +1217,14 @@ fun FullscreenChartContent(
     footerContent: (@Composable () -> Unit)? = null,
     chartContent: @Composable (Dp) -> Unit,
 ) {
+    var dragDismissOffsetY by remember { mutableFloatStateOf(0f) }
+    val dismissThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
+    val haptic = LocalHapticFeedback.current
+
     Surface(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer { translationY = dragDismissOffsetY.coerceAtLeast(0f) },
         color = RepsColors.Canvas,
     ) {
         Column(
@@ -1224,38 +1233,75 @@ fun FullscreenChartContent(
                 .systemBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            // Drag-down pill + header lets users dismiss fullscreen charts smoothly with a thumb swipe down
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, dragAmount ->
+                                if (dragAmount > 0f || dragDismissOffsetY > 0f) {
+                                    change.consume()
+                                    dragDismissOffsetY = (dragDismissOffsetY + dragAmount).coerceAtLeast(0f)
+                                }
+                            },
+                            onDragEnd = {
+                                if (dragDismissOffsetY >= dismissThresholdPx) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onDismiss()
+                                }
+                                dragDismissOffsetY = 0f
+                            },
+                            onDragCancel = { dragDismissOffsetY = 0f },
+                        )
+                    },
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = RepsColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(RepsColors.BorderStrong),
                     )
-                    if (subtitle.isNotBlank()) {
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RepsColors.TextSecondary,
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = RepsColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RepsColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close fullscreen chart",
-                        tint = RepsColors.TextPrimary,
-                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close fullscreen chart",
+                            tint = RepsColors.TextPrimary,
+                        )
+                    }
                 }
             }
 
@@ -1508,6 +1554,29 @@ fun ConsistencyGridCanvas(
                                 selectedCellIndex = if (selectedCellIndex == idx) null else idx
                             }
                         }
+                    }
+                    .pointerInput(cells) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                val week = ((offset.x / size.width.coerceAtLeast(1)) * weeks).toInt().coerceIn(0, weeks - 1)
+                                val day = ((offset.y / size.height.coerceAtLeast(1)) * daysPerWeek).toInt().coerceIn(0, daysPerWeek - 1)
+                                val idx = week * daysPerWeek + day
+                                if (idx in cells.indices && idx != selectedCellIndex) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedCellIndex = idx
+                                }
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val week = ((change.position.x / size.width.coerceAtLeast(1)) * weeks).toInt().coerceIn(0, weeks - 1)
+                                val day = ((change.position.y / size.height.coerceAtLeast(1)) * daysPerWeek).toInt().coerceIn(0, daysPerWeek - 1)
+                                val idx = week * daysPerWeek + day
+                                if (idx in cells.indices && idx != selectedCellIndex) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedCellIndex = idx
+                                }
+                            },
+                        )
                     },
             ) {
                 val gap = 3.dp.toPx()

@@ -1,8 +1,10 @@
 package com.cutstepssync.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,10 +52,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -67,11 +77,14 @@ import com.cutstepssync.data.sync.WriteBackPermissionStatus
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
 import com.cutstepssync.ui.components.ChartPoint
 import com.cutstepssync.ui.components.CleanLineChart
+import com.cutstepssync.ui.components.ContextActionItem
+import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.FullscreenChartDialog
 import com.cutstepssync.ui.components.LabeledNumericBox
 import com.cutstepssync.ui.components.RepsSegmentedControl
 import com.cutstepssync.ui.components.TabularText
+import com.cutstepssync.ui.components.clearFocusOnTap
 import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.theme.RepsColors
 import java.text.NumberFormat
@@ -144,12 +157,17 @@ fun BodySyncScreen(
     var lastObservedTodayWeight by remember(todayKey) { mutableStateOf(existingToday?.weightKg) }
     var lastObservedTodayWaist by remember(todayKey) { mutableStateOf(existingToday?.waistCm) }
 
-    var chartTimeframe by remember { mutableStateOf(BodyChartTimeframe.M3) }
-    var chartMetric by remember { mutableStateOf(BodyChartMetric.WEIGHT) }
+    var chartTimeframe by rememberSaveable { mutableStateOf(BodyChartTimeframe.M3) }
+    var chartMetric by rememberSaveable { mutableStateOf(BodyChartMetric.WEIGHT) }
     var showFullscreenChart by remember { mutableStateOf(false) }
     var showAllHistory by remember { mutableStateOf(false) }
     var editingBodyDate by remember { mutableStateOf<LocalDate?>(null) }
     var editingDateAdjustable by remember { mutableStateOf(false) }
+    var contextBodyRecord by remember { mutableStateOf<BodyMetricEntity?>(null) }
+    val waistFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(existingToday?.weightKg, existingToday?.waistCm) {
         if (existingToday?.weightKg != lastObservedTodayWeight) {
@@ -192,6 +210,9 @@ fun BodySyncScreen(
 
     fun submitTodayCheckIn() {
         if (!inputsValid || !isDirty || isSavingBody) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        focusManager.clearFocus(force = false)
+        keyboardController?.hide()
         onUpdateBodyCheckIn(todayKey, parsedWeight, parsedWaist)
     }
 
@@ -250,6 +271,7 @@ fun BodySyncScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .clearFocusOnTap()
             .background(RepsColors.Canvas)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -267,7 +289,7 @@ fun BodySyncScreen(
             )
             IconButton(
                 onClick = onOpenDataBackup,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Settings,
@@ -307,6 +329,7 @@ fun BodySyncScreen(
                     placeholder = latestWeight?.let(::formatKgCompact).orEmpty(),
                     isError = !weightFieldValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { waistFocus.requestFocus() }),
                     modifier = Modifier.weight(1f),
                 )
                 LabeledNumericBox(
@@ -317,6 +340,7 @@ fun BodySyncScreen(
                     isError = !waistFieldValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submitTodayCheckIn() }),
+                    focusRequester = waistFocus,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -456,13 +480,21 @@ fun BodySyncScreen(
                         parsedDate.year == today.year -> parsedDate.format(logDateFmt)
                         else -> parsedDate.format(logYearDateFmt)
                     }
+                    @OptIn(ExperimentalFoundationApi::class)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                editingBodyDate = parsedDate ?: today
-                                editingDateAdjustable = false
-                            }
+                            .heightIn(min = 52.dp)
+                            .combinedClickable(
+                                onClick = {
+                                    editingBodyDate = parsedDate ?: today
+                                    editingDateAdjustable = false
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    contextBodyRecord = rec
+                                },
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -510,6 +542,7 @@ fun BodySyncScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clickable { showAllHistory = !showAllHistory }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
@@ -530,9 +563,12 @@ fun BodySyncScreen(
                 ?: bodyMetrics.lastOrNull { it.sleepHours != null }
         }
         val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
-        val anySyncError = persistedSyncState?.lastSyncSucceeded == false ||
-            persistedSyncState?.lastWorkoutsSyncSucceeded == false ||
-            persistedSyncState?.lastBodySyncSucceeded == false
+        val webhookConfigured = persistedSyncState?.webhookUrl?.isNotBlank() == true
+        val anySyncError = webhookConfigured && (
+            persistedSyncState?.lastSyncSucceeded == false ||
+                persistedSyncState?.lastWorkoutsSyncSucceeded == false ||
+                persistedSyncState?.lastBodySyncSucceeded == false
+            )
         val needsHcSetup = hcStatus?.availability == SdkAvailability.UPDATE_REQUIRED ||
             (hcStatus?.availability == SdkAvailability.AVAILABLE && !hcStatus.allRequiredPermissionsGranted)
 
@@ -603,6 +639,7 @@ fun BodySyncScreen(
                         when {
                             anySyncError -> Text("Sync error", style = MaterialTheme.typography.labelSmall, color = RepsColors.Alert)
                             needsHcSetup -> Text("Setup needed", style = MaterialTheme.typography.labelSmall, color = RepsColors.Accent)
+                            !webhookConfigured -> Text("Local only", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
                             persistedSyncState?.lastSyncSucceeded == true -> Text("Synced", style = MaterialTheme.typography.labelSmall, color = RepsColors.Gain)
                         }
                     }
@@ -621,6 +658,36 @@ fun BodySyncScreen(
                 )
             }
         }
+    }
+
+    contextBodyRecord?.let { rec ->
+        val parsed = runCatching { LocalDate.parse(rec.date) }.getOrNull()
+        val label = parsed?.format(logDateFmt) ?: rec.date
+        val subtitle = listOfNotNull(
+            rec.weightKg?.let { "${formatKgCompact(it)} kg" },
+            rec.waistCm?.let { String.format(Locale.US, "%.1f cm", it) },
+        ).joinToString(" · ")
+        ContextActionSheet(
+            title = "Body · $label",
+            subtitle = subtitle.ifEmpty { null },
+            onDismiss = { contextBodyRecord = null },
+            actions = listOf(
+                ContextActionItem(
+                    label = "Edit Entry",
+                    icon = Icons.Rounded.Edit,
+                    onClick = {
+                        editingBodyDate = parsed ?: today
+                        editingDateAdjustable = false
+                    },
+                ),
+                ContextActionItem(
+                    label = "Delete Entry",
+                    icon = Icons.Rounded.Delete,
+                    destructive = true,
+                    onClick = { onUpdateBodyCheckIn(rec.date, null, null) },
+                ),
+            ),
+        )
     }
 
     if (showFullscreenChart) {
@@ -807,7 +874,7 @@ private fun BodyEntryEditDialog(
                 ) {
                     IconButton(
                         onClick = { selectedDate = selectedDate.minusDays(1) },
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
@@ -823,7 +890,7 @@ private fun BodyEntryEditDialog(
                     IconButton(
                         onClick = { if (selectedDate.isBefore(today)) selectedDate = selectedDate.plusDays(1) },
                         enabled = selectedDate.isBefore(today),
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -837,24 +904,33 @@ private fun BodyEntryEditDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+            val editWaistFocus = remember { FocusRequester() }
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LabeledNumericBox(
+                    label = "Weight (kg)",
                     value = weightText,
                     onValueChange = { weightText = it },
-                    label = { Text("Weight (kg)") },
                     isError = !weightValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(onNext = { editWaistFocus.requestFocus() }),
                 )
-                OutlinedTextField(
+                LabeledNumericBox(
+                    label = "Waist (cm)",
                     value = waistText,
                     onValueChange = { waistText = it },
-                    label = { Text("Waist (cm)") },
                     isError = !waistValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { if (canSave) onSave(selectedDate, parsedWeight, parsedWaist) }),
+                    focusRequester = editWaistFocus,
                 )
                 if (!weightValid || !waistValid) {
                     Text(
@@ -901,6 +977,7 @@ fun SyncHubScreen(
     onOpenDataBackup: () -> Unit,
     onGrantStepPermissions: () -> Unit,
     onOpenHealthConnectPlayStore: () -> Unit,
+    onSyncStepsNow: () -> Unit = {},
     onSyncAllNow: () -> Unit,
     onToggleWriteBack: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -1020,6 +1097,26 @@ fun SyncHubScreen(
                 }
 
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    OutlinedButton(
+                        onClick = onSyncStepsNow,
+                        enabled = !isSyncingSteps && hcStatus?.availability == SdkAvailability.AVAILABLE && hcStatus.hasReadSteps,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                    ) {
+                        Text(
+                            text = if (isSyncingSteps) "Syncing Steps..." else "Sync Steps Now",
+                            color = RepsColors.TextPrimary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                val writeBackRequested = persistedSyncState?.healthConnectWriteBackEnabled == true
+                val writeBackEffective = writeBackRequested && hcWriteStatus.allGranted
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1030,19 +1127,24 @@ fun SyncHubScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Health Connect Write-Back", style = MaterialTheme.typography.titleSmall, color = RepsColors.TextPrimary)
                         Text(
-                            text = if (hcWriteStatus.allGranted) "Saves workouts and weigh-ins" else "Write completed workouts and weight",
+                            text = when {
+                                writeBackEffective -> "Saves workouts and weigh-ins"
+                                writeBackRequested && !hcWriteStatus.allGranted -> "Permission revoked — toggle to re-grant"
+                                else -> "Write completed workouts and weight"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = RepsColors.TextMuted,
+                            color = if (writeBackRequested && !hcWriteStatus.allGranted) RepsColors.Alert else RepsColors.TextMuted,
                         )
                     }
                     Switch(
-                        checked = persistedSyncState?.healthConnectWriteBackEnabled == true,
+                        checked = writeBackEffective,
                         enabled = hcStatus?.availability == SdkAvailability.AVAILABLE,
                         onCheckedChange = onToggleWriteBack,
                     )
                 }
             }
 
+            val webhookConfigured = persistedSyncState?.webhookUrl?.isNotBlank() == true
             FlatCard(contentPadding = PaddingValues(0.dp)) {
                 Row(
                     modifier = Modifier
@@ -1051,8 +1153,12 @@ fun SyncHubScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Google Sheets Sync", style = MaterialTheme.typography.titleMedium, color = RepsColors.TextPrimary)
-                    Text("Every 4 hours", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
+                    Text("Webhook Sync", style = MaterialTheme.typography.titleMedium, color = RepsColors.TextPrimary)
+                    Text(
+                        text = if (webhookConfigured) "Every 4 hours" else "Not configured",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RepsColors.TextMuted,
+                    )
                 }
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                 Box(

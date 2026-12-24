@@ -61,10 +61,16 @@ class SyncPreferences(context: Context) {
         sleepFallAsleepOffsetMinutes = prefs.getInt(KEY_SLEEP_OFFSET_MIN, 10),
         sleepTargetHours = prefs.getFloat(KEY_SLEEP_TARGET_HOURS, 7.5f).toDouble(),
         barbellWeightKg = prefs.getFloat(KEY_BARBELL_WEIGHT_KG, 20.0f).toDouble(),
-        webhookUrl = prefs.getString(KEY_WEBHOOK_URL, null)
-            ?.takeIf { it.isNotBlank() } ?: WebhookClient.DEFAULT_ENDPOINT_URL,
-        webhookToken = prefs.getString(KEY_WEBHOOK_TOKEN, null)
-            ?.takeIf { it.isNotBlank() } ?: WebhookClient.DEFAULT_TOKEN,
+        webhookUrl = if (prefs.contains(KEY_WEBHOOK_URL)) {
+            prefs.getString(KEY_WEBHOOK_URL, "").orEmpty().trim()
+        } else {
+            WebhookClient.DEFAULT_ENDPOINT_URL
+        },
+        webhookToken = if (prefs.contains(KEY_WEBHOOK_TOKEN)) {
+            prefs.getString(KEY_WEBHOOK_TOKEN, "").orEmpty().trim()
+        } else {
+            WebhookClient.DEFAULT_TOKEN
+        },
     )
 
     /** Persist the latest step sync timestamp, HTTP response text, and optional step counts. */
@@ -138,24 +144,20 @@ class SyncPreferences(context: Context) {
         prefs.edit().putFloat(KEY_BARBELL_WEIGHT_KG, kg.coerceIn(5.0, 50.0).toFloat()).apply()
     }
 
-    /** Persist custom Apps Script webhook URL and token (falls back to defaults when blank). */
+    /** Persist custom Apps Script webhook URL and token (empty string disables webhook sync explicitly). */
     fun setWebhookConfig(url: String?, token: String?) {
         prefs.edit().apply {
-            val cleanUrl = url?.trim().orEmpty()
-            if (cleanUrl.isEmpty()) remove(KEY_WEBHOOK_URL) else putString(KEY_WEBHOOK_URL, cleanUrl)
-            val cleanToken = token?.trim().orEmpty()
-            if (cleanToken.isEmpty()) remove(KEY_WEBHOOK_TOKEN) else putString(KEY_WEBHOOK_TOKEN, cleanToken)
+            putString(KEY_WEBHOOK_URL, url?.trim().orEmpty())
+            putString(KEY_WEBHOOK_TOKEN, token?.trim().orEmpty())
             apply()
         }
     }
 
     /** Persist only the Apps Script webhook URL without altering the token. */
     fun setWebhookUrl(url: String?) {
-        val cleanUrl = url?.trim().orEmpty()
-        prefs.edit().apply {
-            if (cleanUrl.isEmpty()) remove(KEY_WEBHOOK_URL) else putString(KEY_WEBHOOK_URL, cleanUrl)
-            apply()
-        }
+        prefs.edit()
+            .putString(KEY_WEBHOOK_URL, url?.trim().orEmpty())
+            .apply()
     }
 
     /** Persist only the Apps Script webhook token without altering the URL. */

@@ -188,16 +188,19 @@ object FitNotesCsv {
     }
 
     /** Build a stable deduplication key for comparing sets on the same date + exercise. */
-    fun dedupeSignature(row: FitNotesCsvRow): String = listOf(
-        row.date,
-        row.exercise.trim().lowercase(Locale.ROOT),
-        row.weightKg?.takeIf { it.isFinite() }?.let { (it * 100.0).roundToInt().toString() }.orEmpty(),
-        row.reps?.toString().orEmpty(),
-        row.distance?.takeIf { it.isFinite() }?.let { (it * 1000.0).roundToInt().toString() }.orEmpty(),
-        row.distanceUnit?.trim()?.lowercase(Locale.ROOT).orEmpty(),
-        row.durationSec?.toString().orEmpty(),
-        row.comment.orEmpty().trim(),
-    ).joinToString("|")
+    fun dedupeSignature(row: FitNotesCsvRow): String {
+        val normalizedDist = row.distance?.takeIf { it.isFinite() && it > 0.0 }
+        return listOf(
+            row.date,
+            row.exercise.trim().lowercase(Locale.ROOT),
+            row.weightKg?.takeIf { it.isFinite() }?.let { (it * 100.0).roundToInt().toString() }.orEmpty(),
+            row.reps?.toString().orEmpty(),
+            normalizedDist?.let { (it * 1000.0).roundToInt().toString() }.orEmpty(),
+            if (normalizedDist != null) row.distanceUnit?.trim()?.lowercase(Locale.ROOT).orEmpty() else "",
+            row.durationSec?.toString().orEmpty(),
+            row.comment.orEmpty().trim(),
+        ).joinToString("|")
+    }
 
     /** Parse `H:MM:SS`, `MM:SS`, or plain seconds into non-negative integer seconds. */
     fun parseDurationSeconds(text: String): Int? {

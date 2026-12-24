@@ -196,6 +196,19 @@ object DayQueueLogic {
         return QueueMutationResult(materialized, currentActiveId ?: materialized.firstOrNull()?.exerciseId)
     }
 
+    fun reorderByIds(
+        queuedSlots: List<QueuedExerciseSlot>,
+        loggedExerciseOrder: List<Long>,
+        fromExerciseId: Long,
+        toExerciseId: Long,
+        currentActiveId: Long?,
+    ): QueueMutationResult {
+        val materialized = materializeQueue(queuedSlots, loggedExerciseOrder)
+        val fromIdx = materialized.indexOfFirst { it.exerciseId == fromExerciseId }
+        val toIdx = materialized.indexOfFirst { it.exerciseId == toExerciseId }
+        return reorder(queuedSlots, loggedExerciseOrder, fromIdx, toIdx, currentActiveId)
+    }
+
     fun clearUnlogged(
         queuedSlots: List<QueuedExerciseSlot>,
         loggedExerciseOrder: List<Long>,
@@ -247,6 +260,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val queuePrefs = application.getSharedPreferences("reps_day_queue_state", android.content.Context.MODE_PRIVATE)
 
     val exercises: StateFlow<List<ExerciseEntity>> = repository.observeExercises()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val allExercises: StateFlow<List<ExerciseEntity>> = repository.observeAllExercises()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val allSets: StateFlow<List<WorkoutSetWithExercise>> = repository.observeAllSetsWithExercise()
@@ -325,9 +341,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (tName.isNotBlank()) templateNames[dateKey] = tName
                 }
             }
-            if (queues.isNotEmpty() || actives.isNotEmpty() || templateNames.isNotEmpty()) {
+            val savedDate = root.optString("selected_date", "")
+                .takeIf { it.isNotBlank() }
+                ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                ?.takeIf { !it.isBefore(LocalDate.now().minusDays(30)) && !it.isAfter(LocalDate.now().plusDays(7)) }
+            if (queues.isNotEmpty() || actives.isNotEmpty() || templateNames.isNotEmpty() || savedDate != null) {
                 _uiState.update {
                     it.copy(
+                        selectedDate = savedDate ?: it.selectedDate,
                         queuedExercisesByDate = queues,
                         activeExerciseIdByDate = actives,
                         activeTemplateNameByDate = templateNames,
@@ -365,6 +386,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 root.put("queues", queuesObj)
                 root.put("actives", activesObj)
                 root.put("templates", templatesObj)
+                root.put("selected_date", snapshot.selectedDate.toString())
                 queuePrefs.edit().putString("state_json", root.toString()).apply()
             }
         }
@@ -372,6 +394,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectDate(date: LocalDate) {
         _uiState.update { it.copy(selectedDate = date) }
+        persistDayQueues()
     }
 
     fun selectExerciseForDate(date: LocalDate, exerciseId: Long) {
@@ -494,11 +517,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         name: String,
         category: String,
         type: ExerciseType,
+        notes: String? = null,
     ) {
         viewModelScope.launch {
-            runCatching { repository.updateExercise(exerciseId, name, category, type) }
+            runCatching { repository.updateExercise(exerciseId, name, category, type, notes) }
                 .onSuccess { updated -> postMessage("Updated ${updated.name}") }
                 .onFailure { err -> postMessage(err.message ?: "Could not update exercise.") }
+        }
+    }
+
+    fun setExerciseArchived(exerciseId: Long, archived: Boolean) {
+        viewModelScope.launch {
+            runCatching { repository.setExerciseArchived(exerciseId, archived) }
+                .onSuccess { updated ->
+                    if (updated != null) {
+                        postMessage(if (archived) "Archived ${updated.name}" else "Restored ${updated.name}")
+                    }
+                }
+                .onFailure { err -> postMessage(err.message ?: "Could not update exercise.") }
+        }
+    }
+
+    fun deleteUnusedExercise(exerciseId: Long) {
+        viewModelScope.launch {
+            runCatching { repository.deleteUnusedExercise(exerciseId) }
+                .onSuccess { deleted -> postMessage("Deleted ${deleted.name}") }
+                .onFailure { err -> postMessage(err.message ?: "Could not delete exercise.") }
+        }
+    }
+
+    fun removeExerciseWithSetsUndoable(
+        date: LocalDate,
+        exerciseId: Long,
+        onRemoved: (slot: QueuedExerciseSlot?, originalIndex: Int, deletedSets: List<WorkoutSetEntity>) -> Unit,
+    ) {
+        val dateKey = date.toString()
+        val removedQueue = removeExerciseFromDateQueue(date, exerciseId)
+        viewModelScope.launch {
+            runCatching { repository.deleteSetsForDateAndExercise(dateKey, exerciseId) }
+                .onSuccess { deletedSets ->
+                    if (deletedSets.isNotEmpty()) {
+                        BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
+                    }
+                    onRemoved(removedQueue?.first, removedQueue?.second ?: 0, deletedSets)
+                }
+                .onFailure { err ->
+                    if (removedQueue != null) {
+                        restoreExerciseToDateQueue(date, removedQueue.first, removedQueue.second)
+                    }
+                    postMessage(err.message ?: "Could not remove exercise.")
+                }
+        }
+    }
+
+    fun restoreExerciseWithSets(
+        date: LocalDate,
+        slot: QueuedExerciseSlot?,
+        originalIndex: Int,
+        deletedSets: List<WorkoutSetEntity>,
+    ) {
+        if (slot != null) {
+            restoreExerciseToDateQueue(date, slot, originalIndex)
+        }
+        if (deletedSets.isNotEmpty()) {
+            viewModelScope.launch {
+                runCatching { repository.restoreSets(deletedSets) }
+                    .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L) }
+                    .onFailure { err -> postMessage(err.message ?: "Could not restore sets.") }
+            }
         }
     }
 
@@ -569,32 +655,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val oldHasLoggedSets = oldExerciseId in loggedOrder
         val keepOldLoggedSlot = oldHasLoggedSets && !moveLoggedSets
 
-        _uiState.update { state ->
-            val current = state.queuedExercisesByDate[dateKey].orEmpty()
-            val mutation = DayQueueLogic.replaceExercise(
-                queuedSlots = current,
-                loggedExerciseOrder = loggedOrder,
-                oldExerciseId = oldExerciseId,
-                newExerciseId = newExercise.id,
-                keepOldLoggedSlot = keepOldLoggedSlot,
-            )
-            state.copy(
-                queuedExercisesByDate = state.queuedExercisesByDate + (dateKey to mutation.queue),
-                activeExerciseIdByDate = if (mutation.activeExerciseId != null) {
-                    state.activeExerciseIdByDate + (dateKey to mutation.activeExerciseId)
-                } else {
-                    state.activeExerciseIdByDate - dateKey
-                },
-            )
+        fun applyQueueUpdate() {
+            _uiState.update { state ->
+                val current = state.queuedExercisesByDate[dateKey].orEmpty()
+                val mutation = DayQueueLogic.replaceExercise(
+                    queuedSlots = current,
+                    loggedExerciseOrder = loggedOrder,
+                    oldExerciseId = oldExerciseId,
+                    newExerciseId = newExercise.id,
+                    keepOldLoggedSlot = keepOldLoggedSlot,
+                )
+                state.copy(
+                    queuedExercisesByDate = state.queuedExercisesByDate + (dateKey to mutation.queue),
+                    activeExerciseIdByDate = if (mutation.activeExerciseId != null) {
+                        state.activeExerciseIdByDate + (dateKey to mutation.activeExerciseId)
+                    } else {
+                        state.activeExerciseIdByDate - dateKey
+                    },
+                )
+            }
+            persistDayQueues()
         }
-        persistDayQueues()
 
         if (oldHasLoggedSets && moveLoggedSets) {
             viewModelScope.launch {
                 runCatching {
                     repository.moveSetsToExercise(dateKey, oldExerciseId, newExercise.id)
                 }.onSuccess { movedCount ->
-                    BackgroundSyncWorker.enqueueWorkoutSync(getApplication())
+                    applyQueueUpdate()
+                    BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
                     val setWord = if (movedCount == 1) "1 set" else "$movedCount sets"
                     postMessage("Moved $setWord to ${newExercise.name}")
                 }.onFailure { err ->
@@ -602,6 +691,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         } else {
+            applyQueueUpdate()
             val prefix = if (keepOldLoggedSlot) "Added" else "Switched to"
             postMessage("$prefix ${newExercise.name}")
         }
@@ -620,6 +710,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loggedExerciseOrder = loggedOrder,
                 fromIndex = fromIndex,
                 toIndex = toIndex,
+                currentActiveId = state.activeExerciseIdByDate[dateKey],
+            )
+            state.copy(
+                queuedExercisesByDate = state.queuedExercisesByDate + (dateKey to mutation.queue),
+            )
+        }
+        persistDayQueues()
+    }
+
+    fun reorderExerciseInDateQueueByIds(date: LocalDate, fromExerciseId: Long, toExerciseId: Long) {
+        val dateKey = date.toString()
+        val loggedOrder = allSets.value
+            .filter { it.set.date == dateKey }
+            .map { it.exercise.id }
+            .distinct()
+        _uiState.update { state ->
+            val current = state.queuedExercisesByDate[dateKey].orEmpty()
+            val mutation = DayQueueLogic.reorderByIds(
+                queuedSlots = current,
+                loggedExerciseOrder = loggedOrder,
+                fromExerciseId = fromExerciseId,
+                toExerciseId = toExerciseId,
                 currentActiveId = state.activeExerciseIdByDate[dateKey],
             )
             state.copy(
@@ -649,6 +761,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.activeExerciseIdByDate - dateKey
                 },
+                activeTemplateNameByDate = state.activeTemplateNameByDate - dateKey,
             )
         }
         persistDayQueues()
@@ -661,6 +774,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         accentColorHex: String,
         exercises: List<TemplateExerciseEntity>,
     ) {
+        val previousName = if (id != 0L) {
+            templates.value.firstOrNull { it.template.id == id }?.template?.name
+        } else {
+            null
+        }
         viewModelScope.launch {
             runCatching {
                 repository.saveTemplate(
@@ -670,10 +788,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     exercises = exercises,
                 )
             }.onSuccess {
-                postMessage("Saved template \"$name\"")
+                // Propagate edited target sets / rep ranges ONLY into dates whose active template matches this template,
+                // and keep activeTemplateNameByDate in sync if the template was renamed.
+                val targetsByExerciseId = exercises.associateBy { it.exerciseId }
+                val trimmedName = name.trim()
+                _uiState.update { state ->
+                    val updatedActiveNames = state.activeTemplateNameByDate.mapValues { (_, activeName) ->
+                        if (previousName != null && activeName.equals(previousName, ignoreCase = true)) {
+                            trimmedName
+                        } else {
+                            activeName
+                        }
+                    }
+                    val matchingDates = updatedActiveNames
+                        .filterValues { activeName -> activeName.equals(trimmedName, ignoreCase = true) }
+                        .keys
+                    val updatedQueues = state.queuedExercisesByDate.mapValues { (dateKey, slots) ->
+                        if (dateKey !in matchingDates) {
+                            slots
+                        } else {
+                            slots.map { slot ->
+                                val item = targetsByExerciseId[slot.exerciseId]
+                                if (item != null) {
+                                    slot.copy(
+                                        targetSets = item.targetSets,
+                                        targetReps = item.targetReps,
+                                        targetRepsMax = item.normalizedMaxReps,
+                                    )
+                                } else {
+                                    slot
+                                }
+                            }
+                        }
+                    }
+                    state.copy(
+                        queuedExercisesByDate = updatedQueues,
+                        activeTemplateNameByDate = updatedActiveNames,
+                    )
+                }
+                persistDayQueues()
+                postMessage("Saved template \"$trimmedName\"")
             }.onFailure { err ->
                 postMessage(err.message ?: "Could not save template.")
             }
+        }
+    }
+
+    fun reorderTemplates(orderedIds: List<Long>) {
+        viewModelScope.launch {
+            runCatching { repository.reorderTemplates(orderedIds) }
+                .onFailure { err -> postMessage(err.message ?: "Could not reorder templates.") }
+        }
+    }
+
+    fun duplicateTemplate(template: TemplateWithExercises) {
+        viewModelScope.launch {
+            runCatching { repository.duplicateTemplate(template.template.id) }
+                .onSuccess { postMessage("Duplicated \"${template.template.name}\"") }
+                .onFailure { err -> postMessage(err.message ?: "Could not duplicate template.") }
         }
     }
 
@@ -707,10 +879,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: ExerciseType.WEIGHT_REPS
             val usesReps = exType == ExerciseType.WEIGHT_REPS || exType == ExerciseType.BODYWEIGHT_REPS
             val loggedReps = setsForEx.mapNotNull { it.set.reps?.takeIf { r -> r > 0 } }
-            val targetSets = (slot?.targetSets ?: setsForEx.size.coerceAtLeast(3)).coerceIn(1, 20)
-            val targetRepsMin = if (usesReps) (slot?.targetReps ?: loggedReps.minOrNull() ?: 8).coerceIn(1, 100) else 1
+            val hasLogged = setsForEx.isNotEmpty()
+            val targetSets = (if (hasLogged) setsForEx.size else (slot?.targetSets ?: 3)).coerceIn(1, 20)
+            val targetRepsMin = if (usesReps) {
+                (if (loggedReps.isNotEmpty()) loggedReps.min() else (slot?.targetReps ?: 8)).coerceIn(1, 100)
+            } else {
+                1
+            }
             val targetRepsMax = if (usesReps) {
-                (slot?.normalizedMaxReps ?: loggedReps.maxOrNull()?.takeIf { it > targetRepsMin })?.coerceIn(1, 100)
+                if (loggedReps.isNotEmpty()) {
+                    loggedReps.max().takeIf { it > targetRepsMin }?.coerceIn(1, 100)
+                } else {
+                    slot?.normalizedMaxReps?.takeIf { it > targetRepsMin }?.coerceIn(1, 100)
+                }
             } else {
                 null
             }
@@ -734,7 +915,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteTemplate(template: TemplateEntity) {
         viewModelScope.launch {
             runCatching { repository.deleteTemplate(template) }
-                .onSuccess { postMessage("Deleted template \"${template.name}\"") }
+                .onSuccess {
+                    _uiState.update { state ->
+                        val cleaned = state.activeTemplateNameByDate.filterValues { activeName ->
+                            !activeName.equals(template.name, ignoreCase = true)
+                        }
+                        state.copy(activeTemplateNameByDate = cleaned)
+                    }
+                    persistDayQueues()
+                    postMessage("Deleted template \"${template.name}\"")
+                }
                 .onFailure { err -> postMessage(err.message ?: "Could not delete template.") }
         }
     }
@@ -748,9 +938,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         distanceUnit: String? = null,
         durationSec: Int? = null,
         comment: String? = null,
+        onSaved: (isPr: Boolean) -> Unit = {},
     ) {
         if (_uiState.value.isLoggingSet) return
         _uiState.update { it.copy(isLoggingSet = true) }
+        val normalizedDist = distance?.takeIf { it.isFinite() && it > 0.0 }
+        val normalizedDistUnit = if (normalizedDist != null) distanceUnit else null
         viewModelScope.launch {
             try {
                 runCatching {
@@ -759,13 +952,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         exerciseId = exerciseId,
                         weightKg = weightKg,
                         reps = reps,
-                        distance = distance,
-                        distanceUnit = distanceUnit,
+                        distance = normalizedDist,
+                        distanceUnit = normalizedDistUnit,
                         durationSec = durationSec,
                         comment = comment,
                     )
-                }.onSuccess {
-                    BackgroundSyncWorker.enqueueWorkoutSync(getApplication())
+                }.onSuccess { saved ->
+                    BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
+                    val isPr = saved.isE1rmPr || saved.isWeightPr || saved.isRepPr
+                    onSaved(isPr)
                 }.onFailure { err ->
                     postMessage(err.message ?: "Could not save set.")
                 }
@@ -776,9 +971,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSet(set: WorkoutSetEntity) {
+        val normalizedDist = set.distance?.takeIf { it.isFinite() && it > 0.0 }
+        val normalized = set.copy(
+            distance = normalizedDist,
+            distanceUnit = if (normalizedDist != null) set.distanceUnit else null,
+        )
         viewModelScope.launch {
-            runCatching { repository.updateSet(set) }
-                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication()) }
+            runCatching { repository.updateSet(normalized) }
+                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L) }
                 .onFailure { err -> postMessage(err.message ?: "Could not update set.") }
         }
     }
@@ -786,7 +986,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSet(set: WorkoutSetEntity) {
         viewModelScope.launch {
             runCatching { repository.deleteSet(set) }
-                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication()) }
+                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L) }
                 .onFailure { err -> postMessage(err.message ?: "Could not delete set.") }
         }
     }
@@ -794,10 +994,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreSet(set: WorkoutSetEntity) {
         viewModelScope.launch {
             runCatching { repository.restoreSet(set) }
-                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication()) }
+                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L) }
                 .onFailure { err -> postMessage(err.message ?: "Could not restore set.") }
         }
     }
+
+    private fun hasWebhookConfigured(): Boolean =
+        _uiState.value.persistedSyncState?.webhookUrl?.isNotBlank()
+            ?: syncPreferences.load().webhookUrl.isNotBlank()
 
     fun finishWorkoutAndSync(date: LocalDate, writeToHealthConnect: Boolean) {
         val dateKey = date.toString()
@@ -830,8 +1034,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        BackgroundSyncWorker.enqueueWorkoutSync(getApplication())
-        postMessage("Workout saved · syncing in background")
+        BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 0L)
+        postMessage(
+            if (hasWebhookConfigured()) "Workout saved · syncing in background" else "Workout saved locally",
+        )
     }
 
     fun syncAllNow() {
@@ -855,22 +1061,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                val workoutsOutcome = repository.syncWorkoutsWebhook()
-                if (!workoutsOutcome.succeeded) anyFailed = true
-                val recentBodyDates = bodyMetrics.value
-                    .takeLast(7)
-                    .map { it.date }
-                    .ifEmpty { listOf(_uiState.value.today.toString()) }
-                recentBodyDates.forEach { d ->
-                    val bodyOutcome = repository.syncBodyMetricByDate(d, writeWeightToHealthConnect = false)
-                    if (!bodyOutcome.succeeded) anyFailed = true
+                val webhookReady = hasWebhookConfigured()
+                if (webhookReady) {
+                    val workoutsOutcome = repository.syncWorkoutsWebhook()
+                    if (!workoutsOutcome.succeeded) anyFailed = true
+                    val recentBodyDates = bodyMetrics.value
+                        .takeLast(7)
+                        .map { it.date }
+                    recentBodyDates.forEach { d ->
+                        val bodyOutcome = repository.syncBodyMetricByDate(d, writeWeightToHealthConnect = false)
+                        if (!bodyOutcome.succeeded) anyFailed = true
+                    }
                 }
 
                 val refreshed = withContext(Dispatchers.IO) { syncPreferences.load() }
                 _uiState.update {
                     it.copy(
                         persistedSyncState = refreshed,
-                        pendingBannerMessage = if (anyFailed) "Sync completed with errors." else "All streams synced.",
+                        pendingBannerMessage = when {
+                            !webhookReady -> "Steps refreshed locally (no webhook configured)."
+                            anyFailed -> "Sync completed with errors."
+                            else -> "All streams synced."
+                        },
                     )
                 }
             } finally {
@@ -915,7 +1127,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         context = getApplication(),
                         date = saved.date,
                     )
-                    postMessage("Saved · syncing in background")
+                    postMessage(
+                        if (hasWebhookConfigured()) "Saved · syncing in background" else "Saved locally",
+                    )
                 }.onFailure { err ->
                     postMessage(err.message ?: "Could not save body check-in.")
                 }
@@ -943,8 +1157,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         context = getApplication(),
                         date = date,
                     )
+                    val webhookReady = hasWebhookConfigured()
                     postMessage(
-                        if (isClearingBody) "Body entry cleared · syncing" else "Saved · syncing in background",
+                        when {
+                            isClearingBody && webhookReady -> "Body entry cleared · syncing"
+                            isClearingBody -> "Body entry cleared"
+                            webhookReady -> "Saved · syncing in background"
+                            else -> "Saved locally"
+                        },
                     )
                 }.onFailure { err ->
                     postMessage(err.message ?: "Could not update body entry.")
@@ -952,6 +1172,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _uiState.update { it.copy(isSavingBody = false) }
             }
+        }
+    }
+
+    fun restoreBodyMetric(date: String, previous: BodyMetricEntity?) {
+        viewModelScope.launch {
+            runCatching { repository.restoreBodyMetric(date, previous) }
+                .onSuccess {
+                    BackgroundSyncWorker.enqueueBodySync(getApplication(), date)
+                    postMessage("Entry restored")
+                }
+                .onFailure { err -> postMessage(err.message ?: "Could not restore entry.") }
         }
     }
 
@@ -1263,7 +1494,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = getApplication(),
                     date = saved.date,
                 )
-                postMessage("Sleep saved · syncing in background")
+                postMessage(
+                    if (hasWebhookConfigured()) "Sleep saved · syncing in background" else "Sleep saved locally",
+                )
             }.onFailure { err ->
                 postMessage(err.message ?: "Could not save sleep.")
             }
@@ -1272,18 +1505,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSleepForDate(date: String, reRunAuto: Boolean = false) {
         viewModelScope.launch {
-            runCatching {
-                repository.clearSleepLocal(date)
-            }.onSuccess {
-                BackgroundSyncWorker.enqueueBodySync(getApplication(), date)
-                if (reRunAuto && _uiState.value.hasUsageAccess) {
-                    launchAutoSleepCapture(_uiState.value.today, forceRecalculateAuto = true)
-                    postMessage("Reset to Auto-Sleep")
-                } else {
-                    postMessage("Sleep entry deleted")
+            if (reRunAuto) {
+                val parsed = runCatching { LocalDate.parse(date) }.getOrNull()
+                if (parsed == null || parsed.isBefore(_uiState.value.today.minusDays(7))) {
+                    postMessage("Auto-sleep inference is only available for the past 7 days.")
+                    return@launch
                 }
-            }.onFailure { err ->
-                postMessage(err.message ?: "Could not update sleep entry.")
+                if (!_uiState.value.hasUsageAccess) {
+                    postMessage("Enable Usage Access first to infer auto-sleep.")
+                    return@launch
+                }
+                runCatching { repository.resetSleepToAutoIfAvailable(parsed) }
+                    .onSuccess { replaced ->
+                        if (replaced) {
+                            BackgroundSyncWorker.enqueueBodySync(getApplication(), date)
+                            postMessage("Reset to Auto-Sleep")
+                        } else {
+                            postMessage("No auto-sleep window detected for $date; kept manual entry.")
+                        }
+                    }
+                    .onFailure { err -> postMessage(err.message ?: "Could not infer auto-sleep.") }
+            } else {
+                runCatching { repository.clearSleepLocal(date) }
+                    .onSuccess {
+                        BackgroundSyncWorker.enqueueBodySync(getApplication(), date)
+                        postMessage("Sleep entry deleted")
+                    }
+                    .onFailure { err -> postMessage(err.message ?: "Could not delete sleep entry.") }
             }
         }
     }

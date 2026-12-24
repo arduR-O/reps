@@ -1,8 +1,10 @@
 package com.cutstepssync.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,10 +31,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -57,8 +66,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +87,8 @@ import com.cutstepssync.ui.components.BreakdownBarList
 import com.cutstepssync.ui.components.ChartPoint
 import com.cutstepssync.ui.components.CleanLineChart
 import com.cutstepssync.ui.components.ConsistencyGridCanvas
+import com.cutstepssync.ui.components.ContextActionItem
+import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.DayOfWeekBarChart
 import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.FlatPrTag
@@ -84,12 +99,14 @@ import com.cutstepssync.ui.components.RepsSegmentedControl
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.components.TrendBarPoint
 import com.cutstepssync.ui.components.WeeklyTrendBarChart
+import com.cutstepssync.ui.components.clearFocusOnTap
 import com.cutstepssync.ui.components.formatDistanceCompact
 import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.components.formatKgOneDecimal
 import com.cutstepssync.ui.components.formatTonnageCompact
 import com.cutstepssync.ui.theme.MuscleGroupColors
 import com.cutstepssync.ui.theme.RepsColors
+import com.cutstepssync.ui.theme.RepsIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.NumberFormat
@@ -152,6 +169,10 @@ fun StatsOverviewScreen(
     allSets: List<WorkoutSetWithExercise>,
     onOpenExercise: (Long) -> Unit,
     onOpenSettings: () -> Unit = {},
+    allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
+    onUpdateExercise: ((Long, String, String, ExerciseType, String) -> Unit)? = null,
+    onSetExerciseArchived: ((Long, Boolean) -> Unit)? = null,
+    onDeleteUnusedExercise: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier,
     initialSegment: StatsTabSegment = StatsTabSegment.OVERVIEW,
 ) {
@@ -161,6 +182,7 @@ fun StatsOverviewScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .clearFocusOnTap()
             .background(RepsColors.Canvas),
     ) {
         Column(
@@ -181,7 +203,7 @@ fun StatsOverviewScreen(
                 )
                 IconButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
@@ -224,8 +246,12 @@ fun StatsOverviewScreen(
             StatsTabSegment.EXERCISES -> StatsExerciseDirectoryContent(
                 today = today,
                 exercises = exercises,
+                allExercisesIncludingArchived = allExercisesIncludingArchived,
                 allSets = allSets,
                 onOpenExercise = onOpenExercise,
+                onUpdateExercise = onUpdateExercise,
+                onSetExerciseArchived = onSetExerciseArchived,
+                onDeleteUnusedExercise = onDeleteUnusedExercise,
             )
         }
     }
@@ -332,7 +358,7 @@ private fun StatsOverviewContent(
         val grouped = allSets.groupBy { it.exercise.id }
         val regList = exercises.mapNotNull { ex ->
             val exSets = grouped[ex.id]?.map { it.set }.orEmpty()
-            WorkoutAnalytics.detectRegression(ex, exSets)
+            WorkoutAnalytics.detectRegression(ex, exSets, referenceToday = today)
         }.sortedByDescending { it.dropPercent }
         val weekly = WorkoutAnalytics.buildWeeklyTrainingSeries(allSets, today, daysBack)
         val monthly = if (weekly.size > 26) {
@@ -624,7 +650,7 @@ private fun StatsOverviewContent(
         }
     }
 
-    if (showFullscreenTrend && barPoints.isNotEmpty()) {
+    if (showFullscreenTrend) {
         val values = barPoints.map { it.value }
         val nonZero = values.filter { it > 0.0 }
         val reversedPeriods = barPoints.asReversed()
@@ -632,12 +658,16 @@ private fun StatsOverviewContent(
         FullscreenChartDialog(
             title = if (trendMetric == WeeklyTrendMetric.VOLUME) "$periodUnitTitle Volume (kg)" else "$periodUnitTitle ${trendMetric.label}",
             subtitle = "Timeframe · ${timeframe.label}",
-            kpis = listOf(
-                "Latest" to trendFormatter(values.last()),
-                "Peak" to trendFormatter(values.max()),
-                "Average" to trendFormatter(if (nonZero.isNotEmpty()) nonZero.average() else 0.0),
-                "Active" to "${nonZero.size} of ${values.size}",
-            ),
+            kpis = if (values.isNotEmpty()) {
+                listOf(
+                    "Latest" to trendFormatter(values.last()),
+                    "Peak" to trendFormatter(values.max()),
+                    "Average" to trendFormatter(if (nonZero.isNotEmpty()) nonZero.average() else 0.0),
+                    "Active" to "${nonZero.size} of ${values.size}",
+                )
+            } else {
+                emptyList()
+            },
             onDismiss = { showFullscreenTrend = false },
             controlsContent = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1143,18 +1173,42 @@ private fun StatsPrLedgerContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StatsExerciseDirectoryContent(
     today: LocalDate,
     exercises: List<ExerciseEntity>,
+    allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
     allSets: List<WorkoutSetWithExercise>,
     onOpenExercise: (Long) -> Unit,
+    onUpdateExercise: ((Long, String, String, ExerciseType, String) -> Unit)? = null,
+    onSetExerciseArchived: ((Long, Boolean) -> Unit)? = null,
+    onDeleteUnusedExercise: ((Long) -> Unit)? = null,
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
     var query by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var showArchivedOnly by rememberSaveable { mutableStateOf(false) }
+    var contextExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
+    var editingExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
 
-    val directory = rememberAnalyticsState(allSets.size, exercises, allSets) {
-        WorkoutAnalytics.buildExerciseDirectory(exercises, allSets)
+    val archivedExercises = remember(allExercisesIncludingArchived) {
+        allExercisesIncludingArchived.filter { it.isArchived }
+    }
+    val allCategories = remember(exercises) {
+        (MuscleGroupColors.StandardCategories + exercises.map { it.category })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    }
+    val sourceExercises = if (showArchivedOnly) archivedExercises else exercises
+
+    val setsByExId = remember(allSets) {
+        allSets.groupBy { it.exercise.id }.mapValues { (_, list) -> list.map { it.set } }
+    }
+    val directory = rememberAnalyticsState(allSets.size, sourceExercises, allSets) {
+        WorkoutAnalytics.buildExerciseDirectory(sourceExercises, allSets)
     } ?: return
     val filtered = remember(directory, query, selectedCategory) {
         val tokens = query.trim().lowercase().split(" ").filter { it.isNotBlank() }
@@ -1166,6 +1220,7 @@ private fun StatsExerciseDirectoryContent(
     }
     val shortDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val yearDateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
+    val hasLibraryActions = onUpdateExercise != null || onSetExerciseArchived != null || onDeleteUnusedExercise != null
 
     Column(
         modifier = Modifier
@@ -1178,6 +1233,17 @@ private fun StatsExerciseDirectoryContent(
             onValueChange = { query = it },
             placeholder = { Text("Search exercises", color = RepsColors.TextMuted) },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = RepsColors.TextMuted) },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = RepsColors.TextSecondary)
+                    }
+                }
+            } else {
+                null
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
             singleLine = true,
             shape = RoundedCornerShape(8.dp),
             modifier = Modifier
@@ -1185,7 +1251,6 @@ private fun StatsExerciseDirectoryContent(
                 .padding(horizontal = 12.dp),
         )
 
-        // Compact chip padding so Cardio visibly peeks past Triceps (clear scroll cue)
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 12.dp),
@@ -1194,22 +1259,40 @@ private fun StatsExerciseDirectoryContent(
             item(key = "dir_all") {
                 FlatFilterChip(
                     label = "All",
-                    selected = selectedCategory == null,
-                    onClick = { selectedCategory = null },
+                    selected = !showArchivedOnly && selectedCategory == null,
+                    onClick = {
+                        showArchivedOnly = false
+                        selectedCategory = null
+                    },
                     horizontalPadding = 8.dp,
                 )
             }
-            items(MuscleGroupColors.StandardCategories, key = { it }) { cat ->
+            items(allCategories, key = { it }) { cat ->
                 FlatFilterChip(
                     label = cat,
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                    selected = !showArchivedOnly && selectedCategory == cat,
+                    onClick = {
+                        showArchivedOnly = false
+                        selectedCategory = if (selectedCategory == cat) null else cat
+                    },
                     horizontalPadding = 8.dp,
                 )
+            }
+            if (archivedExercises.isNotEmpty() && onSetExerciseArchived != null) {
+                item(key = "dir_archived") {
+                    FlatFilterChip(
+                        label = "Archived (${archivedExercises.size})",
+                        selected = showArchivedOnly,
+                        onClick = {
+                            showArchivedOnly = !showArchivedOnly
+                            selectedCategory = null
+                        },
+                        horizontalPadding = 8.dp,
+                    )
+                }
             }
         }
 
-        // Wrap-height card prevents empty trailing dark void when list is shorter than the viewport
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1231,13 +1314,13 @@ private fun StatsExerciseDirectoryContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("Exercise", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
-                    Text("Est. 1RM", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
+                    Text("Best", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
                 }
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
 
                 if (filtered.isEmpty()) {
                     Text(
-                        text = "No matching exercises.",
+                        text = if (showArchivedOnly) "No archived exercises." else "No matching exercises.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = RepsColors.TextMuted,
                         modifier = Modifier.padding(14.dp),
@@ -1259,11 +1342,50 @@ private fun StatsExerciseDirectoryContent(
                                 val sessWord = if (item.sessionCount == 1) "1 session" else "${item.sessionCount} sessions"
                                 "${item.exercise.category} · $sessWord · $lastStr"
                             }
+                            val exSets = setsByExId[item.exercise.id].orEmpty()
+                            val bestText = when (item.exercise.type) {
+                                ExerciseType.BODYWEIGHT_REPS -> {
+                                    val bestReps = exSets.mapNotNull { it.reps }.maxOrNull()
+                                    val maxAdded = exSets.mapNotNull { it.weightKg }.filter { it > 0.0 }.maxOrNull()
+                                    when {
+                                        maxAdded != null && bestReps != null -> "+${formatKgCompact(maxAdded)} kg"
+                                        bestReps != null -> "$bestReps reps"
+                                        else -> "—"
+                                    }
+                                }
+                                ExerciseType.DISTANCE_TIME -> {
+                                    val bestDist = exSets.filter { (it.distance ?: 0.0) > 0.0 }.maxByOrNull { it.distance ?: 0.0 }
+                                    val bestDur = exSets.mapNotNull { it.durationSec }.maxOrNull()
+                                    when {
+                                        bestDist != null -> "${formatDistanceCompact(bestDist.distance!!)} ${bestDist.distanceUnit.orEmpty()}".trim()
+                                        bestDur != null -> FitNotesCsv.formatDurationCompact(bestDur)
+                                        else -> "—"
+                                    }
+                                }
+                                ExerciseType.TIME -> {
+                                    exSets.mapNotNull { it.durationSec }.maxOrNull()?.let(FitNotesCsv::formatDurationCompact) ?: "—"
+                                }
+                                ExerciseType.WEIGHT_REPS -> {
+                                    if (item.bestE1rmKg > 0.0) "${formatKgOneDecimal(item.bestE1rmKg)} kg" else "—"
+                                }
+                            }
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenExercise(item.exercise.id) }
+                                    .heightIn(min = 52.dp)
+                                    .animateItem()
+                                    .combinedClickable(
+                                        onClick = { onOpenExercise(item.exercise.id) },
+                                        onLongClick = if (hasLibraryActions) {
+                                            {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                contextExercise = item.exercise
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    )
                                     .padding(horizontal = 14.dp, vertical = 11.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1272,7 +1394,7 @@ private fun StatsExerciseDirectoryContent(
                                     Text(
                                         text = item.exercise.name,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = RepsColors.TextPrimary,
+                                        color = if (item.exercise.isArchived) RepsColors.TextMuted else RepsColors.TextPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1288,9 +1410,9 @@ private fun StatsExerciseDirectoryContent(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     TabularText(
-                                        text = if (item.bestE1rmKg > 0.0) "${formatKgOneDecimal(item.bestE1rmKg)} kg" else "—",
+                                        text = bestText,
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (item.bestE1rmKg > 0.0) RepsColors.TextPrimary else RepsColors.TextMuted,
+                                        color = if (bestText != "—") RepsColors.TextPrimary else RepsColors.TextMuted,
                                     )
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -1309,6 +1431,64 @@ private fun StatsExerciseDirectoryContent(
             }
         }
     }
+
+    contextExercise?.let { ex ->
+        val loggedCount = setsByExId[ex.id].orEmpty().size
+        ContextActionSheet(
+            title = ex.name,
+            subtitle = "${ex.category} · $loggedCount logged sets",
+            onDismiss = { contextExercise = null },
+            actions = buildList {
+                add(
+                    ContextActionItem(
+                        label = "Open Exercise Stats",
+                        icon = RepsIcons.QueryStats,
+                        onClick = { onOpenExercise(ex.id) },
+                    ),
+                )
+                if (onUpdateExercise != null) {
+                    add(
+                        ContextActionItem(
+                            label = "Edit Exercise & Cue",
+                            icon = Icons.Rounded.Edit,
+                            onClick = { editingExercise = ex },
+                        ),
+                    )
+                }
+                if (onSetExerciseArchived != null) {
+                    add(
+                        ContextActionItem(
+                            label = if (ex.isArchived) "Unarchive Exercise" else "Archive Exercise",
+                            subtitle = if (ex.isArchived) "Restore to active picker" else "Hide from picker; keep history",
+                            onClick = { onSetExerciseArchived(ex.id, !ex.isArchived) },
+                        ),
+                    )
+                }
+                if (onDeleteUnusedExercise != null && loggedCount == 0) {
+                    add(
+                        ContextActionItem(
+                            label = "Delete Exercise",
+                            subtitle = "Permanent; only allowed with 0 sets",
+                            icon = Icons.Rounded.Delete,
+                            destructive = true,
+                            onClick = { onDeleteUnusedExercise(ex.id) },
+                        ),
+                    )
+                }
+            },
+        )
+    }
+
+    editingExercise?.let { ex ->
+        EditExerciseDialog(
+            exercise = ex,
+            onDismiss = { editingExercise = null },
+            onSave = { n, cat, t, notes ->
+                onUpdateExercise?.invoke(ex.id, n, cat, t, notes)
+                editingExercise = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -1319,6 +1499,7 @@ fun ExerciseStatsScreen(
     allSets: List<WorkoutSetWithExercise>,
     onBack: () -> Unit,
     onSelectExercise: (Long) -> Unit,
+    onOpenDateInLog: ((LocalDate, Long) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Resolve from active catalog OR historical sets so archived exercises never silently swap lifts
@@ -1397,6 +1578,7 @@ fun ExerciseStatsScreen(
                 today = today,
                 exercise = exercise,
                 allSets = allSets,
+                onOpenDateInLog = onOpenDateInLog,
             )
         }
     }
@@ -1420,7 +1602,9 @@ private fun ExerciseDeepDiveBody(
     today: LocalDate,
     exercise: ExerciseEntity,
     allSets: List<WorkoutSetWithExercise>,
+    onOpenDateInLog: ((LocalDate, Long) -> Unit)? = null,
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     val isTimeOnly = exercise.type == ExerciseType.TIME
     val isCardio = exercise.type == ExerciseType.DISTANCE_TIME || isTimeOnly
     val setsForExercise = remember(allSets, exercise.id) {
@@ -1430,11 +1614,11 @@ private fun ExerciseDeepDiveBody(
         exercise.type == ExerciseType.BODYWEIGHT_REPS && setsForExercise.all { (it.weightKg ?: 0.0) <= 0.0 }
     }
 
-    var timeframe by remember(exercise.id) { mutableStateOf(DeepDiveTimeframe.ALL) }
-    var strengthMetric by remember(exercise.id, isUnweightedBw) {
+    var timeframe by rememberSaveable(exercise.id) { mutableStateOf(DeepDiveTimeframe.ALL) }
+    var strengthMetric by rememberSaveable(exercise.id, isUnweightedBw) {
         mutableStateOf(if (isUnweightedBw) StrengthChartMetric.MAX_REPS else StrengthChartMetric.EST_1RM)
     }
-    var cardioMetric by remember(exercise.id, isTimeOnly) {
+    var cardioMetric by rememberSaveable(exercise.id, isTimeOnly) {
         mutableStateOf(if (isTimeOnly) CardioChartMetric.DURATION else CardioChartMetric.DISTANCE)
     }
     var expandAllRepMaxes by remember(exercise.id) { mutableStateOf(false) }
@@ -1453,8 +1637,8 @@ private fun ExerciseDeepDiveBody(
             sessionPoints.filter { !it.date.isBefore(cutoff) && !it.date.isAfter(today) }
         }
     }
-    val regression = remember(exercise, setsForExercise) {
-        WorkoutAnalytics.detectRegression(exercise, setsForExercise)
+    val regression = remember(exercise, setsForExercise, today) {
+        WorkoutAnalytics.detectRegression(exercise, setsForExercise, referenceToday = today)
     }
     val lifetime = remember(setsForExercise) {
         WorkoutAnalytics.buildExerciseLifetimeStats(setsForExercise)
@@ -1723,7 +1907,12 @@ private fun ExerciseDeepDiveBody(
                         )
                     }
                 } else {
-                    items(StrengthChartMetric.entries, key = { it.name }) { m ->
+                    val strengthOptions = if (isUnweightedBw) {
+                        listOf(StrengthChartMetric.MAX_REPS, StrengthChartMetric.TOTAL_REPS)
+                    } else {
+                        StrengthChartMetric.entries
+                    }
+                    items(strengthOptions, key = { it.name }) { m ->
                         QuietMetricChip(
                             label = m.label,
                             selected = strengthMetric == m,
@@ -1884,6 +2073,17 @@ private fun ExerciseDeepDiveBody(
                 onValueChange = { historyQuery = it },
                 placeholder = { Text("Filter date or note", color = RepsColors.TextMuted) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = RepsColors.TextMuted) },
+                trailingIcon = if (historyQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { historyQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear filter", tint = RepsColors.TextSecondary)
+                        }
+                    }
+                } else {
+                    null
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
                 singleLine = true,
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -1917,12 +2117,30 @@ private fun ExerciseDeepDiveBody(
                             else -> parsed.format(fullDateFormatter)
                         }
                         val sessionVol = sets.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .then(
+                                    if (parsed != null && onOpenDateInLog != null) {
+                                        Modifier.clickable { onOpenDateInLog(parsed, exercise.id) }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding(vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                TabularText(prettyDate, MaterialTheme.typography.labelMedium, color = RepsColors.TextSecondary)
+                                TabularText(
+                                    prettyDate,
+                                    MaterialTheme.typography.labelMedium,
+                                    color = if (parsed != null && onOpenDateInLog != null) RepsColors.Accent else RepsColors.TextSecondary,
+                                )
                                 if (sessionVol > 0.0) {
                                     TabularText(
                                         formatKgWithCommas(sessionVol),
@@ -1944,14 +2162,21 @@ private fun ExerciseDeepDiveBody(
                                             "${idx + 1}. ${formatKgCompact(set.weightKg!!)} kg × ${set.reps}"
                                         set.reps != null -> "${idx + 1}. Bodyweight × ${set.reps}"
                                         else -> {
-                                            val d = set.distance?.let { "${formatDistanceCompact(it)} ${set.distanceUnit.orEmpty()}".trim() }
+                                            val d = set.distance?.takeIf { it > 0.0 }?.let { "${formatDistanceCompact(it)} ${set.distanceUnit.orEmpty()}".trim() }
                                             val t = set.durationSec?.let(FitNotesCsv::formatDurationCompact)
                                             "${idx + 1}. " + listOfNotNull(d, t).joinToString(" · ")
                                         }
                                     }
                                     TabularText(desc, MaterialTheme.typography.bodyMedium, color = RepsColors.TextPrimary)
                                     if (set.isE1rmPr || set.isWeightPr || set.isRepPr) {
-                                        FlatPrTag(label = if (set.isE1rmPr) "1RM PR" else if (set.isWeightPr) "Weight PR" else "Rep PR")
+                                        val isCardioOrTimed = exercise.type == ExerciseType.DISTANCE_TIME ||
+                                            exercise.type == ExerciseType.TIME
+                                        val tag = when {
+                                            set.isE1rmPr -> "1RM PR"
+                                            set.isWeightPr -> if (isCardioOrTimed) "Dist PR" else "Weight PR"
+                                            else -> if (isCardioOrTimed) "Time PR" else "Rep PR"
+                                        }
+                                        FlatPrTag(label = tag)
                                     }
                                 }
                                 if (!set.comment.isNullOrBlank()) {
@@ -1974,10 +2199,11 @@ private fun ExerciseDeepDiveBody(
 
     if (showFullscreenChart) {
         val metricTitle = if (isCardio) cardioMetric.label else strengthMetric.label
+        val isPace = isCardio && cardioMetric == CardioChartMetric.PACE
         val fsKpis = if (chartPoints.isNotEmpty() && periodDelta != null) {
             listOf(
                 "Start" to valueFormatter(chartPoints.first().value),
-                "Peak" to valueFormatter(periodDelta.bestValue),
+                (if (isPace) "Fastest" else "Peak") to valueFormatter(if (isPace) periodDelta.minValue else periodDelta.bestValue),
                 "Avg" to valueFormatter(periodDelta.avgValue),
                 "Sessions" to chartPoints.size.toString(),
             )
@@ -2143,15 +2369,20 @@ private fun ExercisePickerModal(
             )
     }
 
+    val keyboardController = LocalSoftwareKeyboardController.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { SheetDragHandle() },
         containerColor = RepsColors.Surface,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 24.dp),
+                .clearFocusOnTap()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -2165,6 +2396,17 @@ private fun ExercisePickerModal(
                 onValueChange = { query = it },
                 placeholder = { Text("Search exercises", color = RepsColors.TextMuted) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = RepsColors.TextSecondary)
+                        }
+                    }
+                } else {
+                    null
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
                 singleLine = true,
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
@@ -2190,7 +2432,7 @@ private fun ExercisePickerModal(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(380.dp)
+                    .weight(1f, fill = false)
                     .padding(horizontal = 16.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(RepsColors.Canvas)

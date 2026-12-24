@@ -1,8 +1,10 @@
 package com.cutstepssync.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +57,10 @@ import androidx.compose.ui.unit.sp
 import com.cutstepssync.data.csv.FitNotesCsv
 import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.cutstepssync.ui.components.ContextActionItem
+import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.FlatPrTag
 import com.cutstepssync.ui.components.TabularText
@@ -80,6 +86,7 @@ fun CalendarScreen(
     allSets: List<WorkoutSetWithExercise>,
     selectedDate: LocalDate,
     onOpenInLog: (LocalDate) -> Unit,
+    onOpenExerciseInLog: (LocalDate, Long) -> Unit = { date, _ -> onOpenInLog(date) },
     onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -101,6 +108,14 @@ fun CalendarScreen(
     val previewDate = remember(previewDateStr) { runCatching { LocalDate.parse(previewDateStr) }.getOrDefault(today) }
     var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var inspectingNotes by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
+    var contextDay by remember { mutableStateOf<LocalDate?>(null) }
+    val haptic = LocalHapticFeedback.current
+    val allCategories = remember(allSets) {
+        (MuscleGroupColors.StandardCategories + allSets.map { it.exercise.category })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    }
 
     val displayedMonth = remember(pagerState.currentPage, anchorMonth) {
         anchorMonth.plusMonths((pagerState.currentPage - MONTH_PAGER_CENTER).toLong())
@@ -237,7 +252,7 @@ fun CalendarScreen(
                     onClick = { categoryFilter = null },
                 )
             }
-            items(MuscleGroupColors.StandardCategories, key = { it }) { cat ->
+            items(allCategories, key = { it }) { cat ->
                 CalendarMuscleChip(
                     label = cat,
                     barColor = MuscleGroupColors.colorFor(cat),
@@ -296,7 +311,15 @@ fun CalendarScreen(
                     today = today,
                     selectedDate = previewDate,
                     setsByDate = setsByDate,
-                    onSelectDate = { previewDateStr = it.toString() },
+                    onSelectDate = { d ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        previewDateStr = d.toString()
+                    },
+                    onLongPressDate = { d ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        previewDateStr = d.toString()
+                        contextDay = d
+                    },
                 )
             }
         }
@@ -306,11 +329,31 @@ fun CalendarScreen(
             date = previewDate,
             today = today,
             daySets = (if (categoryFilter == null) allSetsByDate else setsByDate)[previewDate.toString()].orEmpty(),
+            activeCategoryFilter = categoryFilter,
             onInspectNotes = { exName, notes -> inspectingNotes = exName to notes },
+            onOpenExerciseInLog = { exId -> onOpenExerciseInLog(previewDate, exId) },
             onOpenInLog = { onOpenInLog(previewDate) },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
+        )
+    }
+
+    contextDay?.let { targetDate ->
+        val dayCount = allSetsByDate[targetDate.toString()].orEmpty().size
+        val pattern = if (targetDate.year == today.year) "EEE, MMM d" else "EEE, MMM d, yyyy"
+        val title = targetDate.format(DateTimeFormatter.ofPattern(pattern, Locale.US))
+        ContextActionSheet(
+            title = title,
+            subtitle = if (dayCount == 0) "No sets logged" else "$dayCount sets logged",
+            onDismiss = { contextDay = null },
+            actions = listOf(
+                ContextActionItem(
+                    label = if (dayCount > 0) "Open Workout in Log" else "Log Workout on This Day",
+                    icon = RepsIcons.FitnessCenter,
+                    onClick = { onOpenInLog(targetDate) },
+                ),
+            ),
         )
     }
 
@@ -373,6 +416,7 @@ private fun CalendarMuscleChip(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MonthGrid(
     month: YearMonth,
@@ -380,14 +424,15 @@ private fun MonthGrid(
     selectedDate: LocalDate,
     setsByDate: Map<String, List<WorkoutSetWithExercise>>,
     onSelectDate: (LocalDate) -> Unit,
+    onLongPressDate: (LocalDate) -> Unit = {},
 ) {
     val firstDay = month.atDay(1)
     val leadingBlanks = (firstDay.dayOfWeek.value - DayOfWeek.MONDAY.value + 7) % 7
     val totalDays = month.lengthOfMonth()
-    val rows = ((leadingBlanks + totalDays) + 6) / 7
 
+    // Always render 6 fixed rows so swiping between 4/5/6-week months never jumps the preview card.
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        repeat(rows) { row ->
+        repeat(6) { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -395,7 +440,7 @@ private fun MonthGrid(
                 repeat(7) { col ->
                     val dayNumber = row * 7 + col - leadingBlanks + 1
                     if (dayNumber !in 1..totalDays) {
-                        Spacer(modifier = Modifier.weight(1f).height(44.dp))
+                        Spacer(modifier = Modifier.weight(1f).height(48.dp))
                     } else {
                         val date = month.atDay(dayNumber)
                         val daySets = setsByDate[date.toString()].orEmpty()
@@ -422,7 +467,7 @@ private fun MonthGrid(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(bg)
                                 .then(
@@ -432,7 +477,10 @@ private fun MonthGrid(
                                         Modifier
                                     },
                                 )
-                                .clickable { onSelectDate(date) }
+                                .combinedClickable(
+                                    onClick = { onSelectDate(date) },
+                                    onLongClick = { onLongPressDate(date) },
+                                )
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.SpaceBetween,
@@ -483,7 +531,9 @@ private fun DayPreviewCard(
     date: LocalDate,
     today: LocalDate,
     daySets: List<WorkoutSetWithExercise>,
+    activeCategoryFilter: String? = null,
     onInspectNotes: (String, List<String>) -> Unit,
+    onOpenExerciseInLog: (Long) -> Unit = {},
     onOpenInLog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -511,7 +561,11 @@ private fun DayPreviewCard(
 
         if (grouped.isEmpty()) {
             Text(
-                text = "Rest day",
+                text = if (activeCategoryFilter != null) {
+                    "No $activeCategoryFilter exercises logged"
+                } else {
+                    "Rest day"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = RepsColors.TextMuted,
             )
@@ -528,14 +582,10 @@ private fun DayPreviewCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                if (comments.isNotEmpty()) {
-                                    Modifier.clickable { onInspectNotes(exercise.name, comments) }
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .padding(vertical = 2.dp),
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onOpenExerciseInLog(exercise.id) }
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -557,18 +607,23 @@ private fun DayPreviewCard(
                                 color = RepsColors.TextSecondary,
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             if (comments.isNotEmpty()) {
-                                Icon(
-                                    imageVector = RepsIcons.Chat,
-                                    contentDescription = "View session note",
-                                    tint = RepsColors.Accent,
-                                    modifier = Modifier.size(15.dp),
-                                )
+                                IconButton(
+                                    onClick = { onInspectNotes(exercise.name, comments) },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = RepsIcons.Chat,
+                                        contentDescription = "View session note",
+                                        tint = RepsColors.Accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                             if (hasPr) {
                                 FlatPrTag(label = "PR")
@@ -613,7 +668,7 @@ private fun formatTopSetSummary(items: List<WorkoutSetWithExercise>): String {
         }
     }
     val cardio = items.last().set
-    val dist = cardio.distance?.let { "${formatDistanceCompact(it)} ${cardio.distanceUnit.orEmpty()}".trim() }
+    val dist = cardio.distance?.takeIf { it > 0.0 }?.let { "${formatDistanceCompact(it)} ${cardio.distanceUnit.orEmpty()}".trim() }
     val dur = cardio.durationSec?.let(FitNotesCsv::formatDurationCompact)
     return listOfNotNull(dist, dur).joinToString(" · ").ifEmpty { "Logged" }
 }

@@ -215,10 +215,16 @@ object WorkoutAnalytics {
         var bestE1rm = 0.0
         var hasE1rmBaseline = false
         val bestRepsByWeightBucket = mutableMapOf<Int, Int>()
+        var bestDistanceMeters = 0.0
+        var hasDistanceBaseline = false
+        var bestDurationSec = 0
+        var hasDurationBaseline = false
 
         return ordered.map { set ->
             val weight = set.weightKg ?: 0.0
             val reps = set.reps ?: 0
+            val distance = set.distance?.takeIf { it.isFinite() && it > 0.0 }
+            val duration = set.durationSec?.takeIf { it > 0 }
 
             val weightPr: Boolean
             val e1rmPr: Boolean
@@ -253,6 +259,28 @@ object WorkoutAnalytics {
                 if (prevReps == null || reps > prevReps) {
                     bestRepsByWeightBucket[0] = reps
                 }
+            } else if (distance != null || duration != null) {
+                // Cardio / timed exercise: track Distance PR in isWeightPr and Duration PR in isRepPr.
+                val distMeters = distance?.let {
+                    when (set.distanceUnit?.trim()?.lowercase(Locale.ROOT)) {
+                        "km" -> it * 1000.0
+                        "mi" -> it * 1609.344
+                        "ft" -> it * 0.3048
+                        "yd" -> it * 0.9144
+                        else -> it
+                    }
+                }
+                weightPr = distMeters != null && hasDistanceBaseline && distMeters > bestDistanceMeters + 1.0
+                if (distMeters != null && (!hasDistanceBaseline || distMeters > bestDistanceMeters + 1.0)) {
+                    bestDistanceMeters = distMeters
+                    hasDistanceBaseline = true
+                }
+                repPr = duration != null && hasDurationBaseline && duration > bestDurationSec
+                if (duration != null && (!hasDurationBaseline || duration > bestDurationSec)) {
+                    bestDurationSec = duration
+                    hasDurationBaseline = true
+                }
+                e1rmPr = false
             } else {
                 weightPr = false
                 e1rmPr = false
@@ -268,13 +296,20 @@ object WorkoutAnalytics {
     }
 
     /**
-     * Cut-safe regression tripwire: flags an exercise when its top-set Est. 1RM drops below
-     * its prior 30-day peak for 2 consecutive sessions.
+     * Cut-safe regression tripwire: flags an exercise when its top-set Est. 1RM drops meaningfully
+     * (>= 2% or >= 1 kg) below its prior 30-day peak for 2 consecutive recent sessions.
      */
     fun detectRegression(
         exercise: ExerciseEntity,
         setsForExercise: List<WorkoutSetEntity>,
+        referenceToday: LocalDate? = null,
     ): RegressionAlert? {
+        if (exercise.type == ExerciseType.BODYWEIGHT_REPS ||
+            exercise.type == ExerciseType.TIME ||
+            exercise.type == ExerciseType.DISTANCE_TIME
+        ) {
+            return null
+        }
         val sessions = setsForExercise
             .filter { (it.weightKg ?: 0.0) > 0.0 && (it.reps ?: 0) > 0 }
             .groupBy { it.date }
@@ -289,6 +324,10 @@ object WorkoutAnalytics {
 
         val prevSession = sessions[sessions.size - 2]
         val latestSession = sessions.last()
+        // Stale lifts not trained in the past 30 days should not stay flagged forever.
+        if (referenceToday != null && latestSession.first.isBefore(referenceToday.minusDays(30))) {
+            return null
+        }
         val windowStart = prevSession.first.minusDays(30)
 
         val prior30dPeak = sessions
@@ -296,8 +335,9 @@ object WorkoutAnalytics {
             .maxOfOrNull { it.second }
             ?: return null
 
-        val droppedPrev = prevSession.second < prior30dPeak - 0.05
-        val droppedLatest = latestSession.second < prior30dPeak - 0.05
+        val minMeaningfulDrop = maxOf(1.0, prior30dPeak * 0.02)
+        val droppedPrev = prevSession.second <= prior30dPeak - minMeaningfulDrop
+        val droppedLatest = latestSession.second <= prior30dPeak - minMeaningfulDrop
         if (!droppedPrev || !droppedLatest) return null
 
         val dropPercent = ((prior30dPeak - latestSession.second) / prior30dPeak) * 100.0

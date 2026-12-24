@@ -1,8 +1,10 @@
 package com.cutstepssync.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,12 +22,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,19 +46,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cutstepssync.data.db.BodyMetricEntity
 import com.cutstepssync.domain.sleep.SleepInferenceEngine
+import com.cutstepssync.ui.components.ContextActionItem
+import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.FullscreenChartDialog
+import com.cutstepssync.ui.components.LabeledNumericBox
 import com.cutstepssync.ui.components.SleepBarEntry
 import com.cutstepssync.ui.components.SleepDurationBarChart
 import com.cutstepssync.ui.components.TabularText
@@ -79,12 +92,14 @@ fun SleepTrackerScreen(
     onClearSleep: (date: String, reRunAuto: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    var rangeDays by remember { mutableStateOf(14) }
+    var rangeDays by rememberSaveable { mutableStateOf(14) }
     var editingDate by remember { mutableStateOf<LocalDate?>(null) }
     var editingDateAdjustable by remember { mutableStateOf(false) }
+    var contextSleepRecord by remember { mutableStateOf<BodyMetricEntity?>(null) }
     var showFullscreenChart by remember { mutableStateOf(false) }
     var showAllNights by remember { mutableStateOf(false) }
     var expandSleepSettings by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
     val todayKey = today.toString()
     val metricsByDate = remember(bodyMetrics) { bodyMetrics.associateBy { it.date } }
@@ -269,13 +284,21 @@ fun SleepTrackerScreen(
                         val parsedDate = runCatching { LocalDate.parse(rec.date) }.getOrNull()
                         val dayLabel = parsedDate?.format(logDateFmt) ?: rec.date
                         val window = formatSleepWindow(rec.sleepStartMinutes, rec.sleepEndMinutes)
+                        @OptIn(ExperimentalFoundationApi::class)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    editingDate = parsedDate ?: today
-                                    editingDateAdjustable = false
-                                }
+                                .heightIn(min = 52.dp)
+                                .combinedClickable(
+                                    onClick = {
+                                        editingDate = parsedDate ?: today
+                                        editingDateAdjustable = false
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextSleepRecord = rec
+                                    },
+                                )
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -313,6 +336,7 @@ fun SleepTrackerScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clickable { showAllNights = !showAllNights }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center,
@@ -392,7 +416,7 @@ fun SleepTrackerScreen(
                                 color = RepsColors.TextPrimary,
                             )
                             Text(
-                                text = "Subtracted from screen-off time for automatic sleep detection.",
+                                text = "Added to screen-off time (subtracted from duration) for automatic sleep detection.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RepsColors.TextMuted,
                             )
@@ -417,19 +441,65 @@ fun SleepTrackerScreen(
         }
     }
 
-    if (showFullscreenChart && chartEntries.isNotEmpty()) {
-        val avgHrs = chartEntries.map { it.hours }.average()
+    contextSleepRecord?.let { rec ->
+        val parsed = runCatching { LocalDate.parse(rec.date) }.getOrNull()
+        val canResetToAuto = parsed != null &&
+            !parsed.isBefore(today.minusDays(7)) &&
+            hasUsageAccess &&
+            rec.sleepSource == "MANUAL"
+        val dayLabel = parsed?.format(logDateFmt) ?: rec.date
+        ContextActionSheet(
+            title = "Sleep · $dayLabel",
+            subtitle = String.format(Locale.US, "%.1f h · %s", rec.sleepHours ?: 0.0, rec.sleepSource),
+            onDismiss = { contextSleepRecord = null },
+            actions = buildList {
+                add(
+                    ContextActionItem(
+                        label = "Edit Night",
+                        icon = Icons.Rounded.Edit,
+                        onClick = {
+                            editingDate = parsed ?: today
+                            editingDateAdjustable = false
+                        },
+                    ),
+                )
+                if (canResetToAuto) {
+                    add(
+                        ContextActionItem(
+                            label = "Reset to Auto-Sleep",
+                            onClick = { onClearSleep(rec.date, true) },
+                        ),
+                    )
+                }
+                add(
+                    ContextActionItem(
+                        label = "Delete Night",
+                        icon = Icons.Rounded.Delete,
+                        destructive = true,
+                        onClick = { onClearSleep(rec.date, false) },
+                    ),
+                )
+            },
+        )
+    }
+
+    if (showFullscreenChart) {
+        val avgHrs = if (chartEntries.isNotEmpty()) chartEntries.map { it.hours }.average() else 0.0
         val metDays = chartEntries.count { it.hours >= sleepTargetHours }
         val reversedEntries = chartEntries.asReversed()
         FullscreenChartDialog(
             title = "Nightly Sleep (hours)",
             subtitle = "Last $rangeDays days · Target ${String.format(Locale.US, "%.1f", sleepTargetHours)} h",
-            kpis = listOf(
-                "Latest" to String.format(Locale.US, "%.1f h", chartEntries.last().hours),
-                "Average" to String.format(Locale.US, "%.1f h", avgHrs),
-                "Peak" to String.format(Locale.US, "%.1f h", chartEntries.maxOf { it.hours }),
-                "On Target" to "$metDays/${chartEntries.size}",
-            ),
+            kpis = if (chartEntries.isNotEmpty()) {
+                listOf(
+                    "Latest" to String.format(Locale.US, "%.1f h", chartEntries.last().hours),
+                    "Average" to String.format(Locale.US, "%.1f h", avgHrs),
+                    "Peak" to String.format(Locale.US, "%.1f h", chartEntries.maxOf { it.hours }),
+                    "On Target" to "$metDays/${chartEntries.size}",
+                )
+            } else {
+                emptyList()
+            },
             onDismiss = { showFullscreenChart = false },
             controlsContent = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -639,7 +709,7 @@ private fun SleepEditDialog(
                     IconButton(
                         onClick = { if (selectedDate.isBefore(today)) selectedDate = selectedDate.plusDays(1) },
                         enabled = selectedDate.isBefore(today),
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -653,17 +723,26 @@ private fun SleepEditDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+            val bedFocus = remember { FocusRequester() }
+            val wakeFocus = remember { FocusRequester() }
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LabeledNumericBox(
+                    label = "Duration (hours)",
                     value = hoursText,
                     onValueChange = { hoursText = it },
-                    label = { Text("Duration (hours)") },
                     isError = hoursText.isNotBlank() && parsedHours == null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(onNext = { bedFocus.requestFocus() }),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    LabeledNumericBox(
+                        label = "Bed (HH:mm)",
                         value = bedText,
                         onValueChange = { next ->
                             bedText = next
@@ -673,12 +752,18 @@ private fun SleepEditDialog(
                                 hoursText = String.format(Locale.US, "%.1f", SleepInferenceEngine.durationHoursBetween(b, w))
                             }
                         },
-                        label = { Text("Bed (HH:mm)") },
+                        placeholder = "23:30",
                         isError = !bedValid,
-                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { wakeFocus.requestFocus() }),
+                        focusRequester = bedFocus,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedTextField(
+                    LabeledNumericBox(
+                        label = "Wake (HH:mm)",
                         value = wakeText,
                         onValueChange = { next ->
                             wakeText = next
@@ -688,9 +773,13 @@ private fun SleepEditDialog(
                                 hoursText = String.format(Locale.US, "%.1f", SleepInferenceEngine.durationHoursBetween(b, w))
                             }
                         },
-                        label = { Text("Wake (HH:mm)") },
+                        placeholder = "07:00",
                         isError = !wakeValid,
-                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Done,
+                        ),
+                        focusRequester = wakeFocus,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -707,7 +796,7 @@ private fun SleepEditDialog(
                         color = RepsColors.Alert,
                     )
                 }
-                if (hasExistingSleep && hasUsageAccess && existing?.sleepSource == "MANUAL") {
+                if (hasExistingSleep && hasUsageAccess && existing?.sleepSource == "MANUAL" && !selectedDate.isBefore(today.minusDays(7))) {
                     TextButton(
                         onClick = { onDelete(selectedDate, true) },
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),

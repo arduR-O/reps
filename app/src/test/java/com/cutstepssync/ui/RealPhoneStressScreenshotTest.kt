@@ -23,6 +23,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -276,7 +278,7 @@ class RealPhoneStressScreenshotTest {
                     onSaveTemplate = { _, _, _, _ -> },
                     onSaveDateAsTemplate = { _, _, _ -> },
                     onDeleteTemplate = {},
-                    onLogSet = { _, _, _, _, _, _, _, _ -> },
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
                     onUpdateSet = {},
                     onDeleteSetWithUndo = {},
                     onOpenExerciseStats = {},
@@ -284,7 +286,9 @@ class RealPhoneStressScreenshotTest {
                 )
             }
         }
-        composeRule.onNodeWithText("122.5 kg × 12").performScrollTo()
+        composeRule.onRoot().performTouchInput {
+            swipeUp(startY = bottom * 0.72f, endY = bottom * 0.28f)
+        }
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/stress04_log_past_day_3digit_125x.png")
     }

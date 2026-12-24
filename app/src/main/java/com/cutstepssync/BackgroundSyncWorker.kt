@@ -53,6 +53,7 @@ class BackgroundSyncWorker(
 
         /** Enqueue coalesced background webhook sync for a single body/sleep date after local save. */
         fun enqueueBodySync(context: Context, date: String) {
+            if (SyncPreferences(context).load().webhookUrl.isBlank()) return
             runCatching {
                 val request = OneTimeWorkRequestBuilder<BackgroundSyncWorker>()
                     .setConstraints(networkConnectedConstraints())
@@ -73,14 +74,18 @@ class BackgroundSyncWorker(
             }
         }
 
-        /** Enqueue coalesced background workouts CSV webhook sync after finishing a session. */
-        fun enqueueWorkoutSync(context: Context) {
+        /** Enqueue coalesced background workouts CSV webhook sync (optional debounce delay for per-set saves). */
+        fun enqueueWorkoutSync(context: Context, delaySeconds: Long = 0L) {
+            if (SyncPreferences(context).load().webhookUrl.isBlank()) return
             runCatching {
-                val request = OneTimeWorkRequestBuilder<BackgroundSyncWorker>()
+                val builder = OneTimeWorkRequestBuilder<BackgroundSyncWorker>()
                     .setConstraints(networkConnectedConstraints())
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                     .setInputData(workDataOf(KEY_ACTION to ACTION_WORKOUT))
-                    .build()
+                if (delaySeconds > 0L) {
+                    builder.setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+                }
+                val request = builder.build()
 
                 WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                     "sync_workouts",

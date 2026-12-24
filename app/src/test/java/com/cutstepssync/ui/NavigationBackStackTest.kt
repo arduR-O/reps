@@ -62,7 +62,7 @@ class NavigationBackStackTest {
                     onSaveTemplate = { _, _, _, _ -> },
                     onSaveDateAsTemplate = { _, _, _ -> },
                     onDeleteTemplate = {},
-                    onLogSet = { _, _, _, _, _, _, _, _ -> },
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
                     onUpdateSet = {},
                     onDeleteSetWithUndo = {},
                     onFinishWorkout = { _, _ -> },
@@ -193,7 +193,7 @@ class NavigationBackStackTest {
                     onSaveTemplate = { _, _, _, _ -> },
                     onSaveDateAsTemplate = { _, _, _ -> },
                     onDeleteTemplate = {},
-                    onLogSet = { _, _, _, _, _, _, _, _ -> },
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
                     onUpdateSet = {},
                     onDeleteSetWithUndo = {},
                     onFinishWorkout = { _, _ -> },
@@ -259,7 +259,7 @@ class NavigationBackStackTest {
                     onSaveTemplate = { _, _, _, _ -> },
                     onSaveDateAsTemplate = { _, _, _ -> },
                     onDeleteTemplate = {},
-                    onLogSet = { _, _, _, _, _, _, _, _ -> },
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
                     onUpdateSet = {},
                     onDeleteSetWithUndo = {},
                     onFinishWorkout = { _, _ -> },
@@ -290,8 +290,23 @@ class NavigationBackStackTest {
         composeRule.onNodeWithText("Open in Log").performScrollTo().performClick()
         composeRule.waitForIdle()
 
-        assertEquals(RepsRoutes.LOG, navController.currentDestination?.route)
+        assertEquals(RepsRoutes.LOG_DATE_PATTERN, navController.currentDestination?.route)
         assertEquals(targetDate, observedDate)
         composeRule.onNodeWithText("Sat, Dec 19").assertExists()
+        // Bottom navigation bar stays visible on LOG_DATE_PATTERN so user is never stranded
+        composeRule.onNodeWithText("Calendar").assertExists()
+
+        // Tapping "Today →" inside LOG_DATE_PATTERN updates the header & date instead of staying frozen on Dec 19
+        composeRule.onNodeWithText("Today →").performClick()
+        composeRule.waitForIdle()
+        assertEquals(today, observedDate)
+        composeRule.onNodeWithText("Today, Dec 23").assertExists()
+
+        // System Back STILL returns cleanly to Calendar instead of exiting the app
+        var popped = false
+        composeRule.runOnUiThread { popped = navController.popBackStack() }
+        composeRule.waitForIdle()
+        assertTrue(popped)
+        assertEquals(RepsRoutes.CALENDAR, navController.currentDestination?.route)
     }
 }
