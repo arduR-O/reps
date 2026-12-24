@@ -70,6 +70,91 @@ The client sends `application/json` POSTs (and follows Apps Script's `302 -> GET
 - **Workouts:** `{"token":"...","type":"workouts","csv":"<FitNotes 10-column CSV>"}`
 - **Body & Sleep:** `{"token":"...","type":"body","date":"YYYY-MM-DD","weight":76.2,"waist":82.2,"sleep":7.4}`
 
+<details>
+<summary>Example Google Apps Script receiver (<code>Code.gs</code>)</summary>
+
+Create a Google Sheet, open **Extensions -> Apps Script**, paste this into `Code.gs`, replace `SECRET_TOKEN`, and deploy as a **Web app** (**Execute as: Me**, **Who has access: Anyone**). Paste the resulting `/exec` URL and token into **Settings -> Sync Webhook**.
+
+```javascript
+const SECRET_TOKEN = "CHANGE_ME_SECRET_TOKEN";
+
+function doPost(e) {
+  const body = JSON.parse((e && e.postData && e.postData.contents) || "{}");
+  if (body.token !== SECRET_TOKEN) {
+    return jsonResponse({ ok: false, error: "unauthorized" });
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  if (body.type === "workouts") {
+    const rows = Utilities.parseCsv(body.csv || "");
+    const sheet = getOrCreateSheet(ss, "Workouts", []);
+    sheet.clearContents();
+    if (rows.length > 0) {
+      sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
+    }
+    return jsonResponse({ ok: true, rows: Math.max(0, rows.length - 1) });
+  }
+
+  if (body.type === "body") {
+    const sheet = getOrCreateSheet(ss, "Daily", ["Date", "Steps", "Weight (kg)", "Waist (cm)", "Sleep (h)"]);
+    upsertDailyRow(sheet, body.date, {
+      weight: body.weight,
+      waist: body.waist,
+      sleep: body.sleep,
+    });
+    return jsonResponse({ ok: true, updated: body.date });
+  }
+
+  if (body.date && typeof body.steps === "number") {
+    const sheet = getOrCreateSheet(ss, "Daily", ["Date", "Steps", "Weight (kg)", "Waist (cm)", "Sleep (h)"]);
+    upsertDailyRow(sheet, body.date, { steps: body.steps });
+    return jsonResponse({ ok: true, updated: body.date, steps: body.steps });
+  }
+
+  return jsonResponse({ ok: false, error: "unknown payload" });
+}
+
+function getOrCreateSheet(ss, name, headers) {
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    if (headers.length > 0) sheet.appendRow(headers);
+  }
+  return sheet;
+}
+
+function upsertDailyRow(sheet, dateStr, fields) {
+  const lastRow = sheet.getLastRow();
+  let rowIndex = -1;
+  if (lastRow >= 2) {
+    const dates = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+    for (let i = 0; i < dates.length; i++) {
+      if (dates[i][0] === dateStr) {
+        rowIndex = i + 2;
+        break;
+      }
+    }
+  }
+  if (rowIndex === -1) {
+    rowIndex = lastRow + 1;
+    sheet.getRange(rowIndex, 1).setNumberFormat("@").setValue(dateStr);
+  }
+  if (fields.steps !== undefined && fields.steps !== null) sheet.getRange(rowIndex, 2).setValue(fields.steps);
+  if (fields.weight !== undefined && fields.weight !== null) sheet.getRange(rowIndex, 3).setValue(fields.weight);
+  if (fields.waist !== undefined && fields.waist !== null) sheet.getRange(rowIndex, 4).setValue(fields.waist);
+  if (fields.sleep !== undefined && fields.sleep !== null) sheet.getRange(rowIndex, 5).setValue(fields.sleep);
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+```
+
+</details>
+
 ## License
 
 [MIT](LICENSE)
