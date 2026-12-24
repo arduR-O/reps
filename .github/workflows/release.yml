@@ -34,7 +34,10 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Run unit tests & build release APK
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+        run: |
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dkotlin.daemon.jvmargs="-Xmx3g"
 
       - name: Prepare release artifacts
         env:
