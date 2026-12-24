@@ -1,0 +1,633 @@
+package com.cutstepssync.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.cutstepssync.PersistedSyncState
+import com.cutstepssync.WebhookClient
+import com.cutstepssync.data.CsvImportSummary
+import com.cutstepssync.data.UniversalImportSummary
+import com.cutstepssync.data.fitnotes.SqliteImportSummary
+import com.cutstepssync.ui.components.FlatCard
+import com.cutstepssync.ui.components.TabularText
+import com.cutstepssync.ui.components.formatKgCompact
+import com.cutstepssync.ui.theme.RepsColors
+import com.cutstepssync.ui.theme.RepsIcons
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Locale
+import kotlin.math.abs
+
+@Composable
+fun DataBackupScreen(
+    persistedSyncState: PersistedSyncState?,
+    isImporting: Boolean,
+    csvImportSummary: CsvImportSummary?,
+    sqliteImportSummary: SqliteImportSummary?,
+    universalImportSummary: UniversalImportSummary?,
+    onBack: () -> Unit,
+    onDismissCsvImportSummary: () -> Unit,
+    onDismissSqliteImportSummary: () -> Unit,
+    onDismissUniversalImportSummary: () -> Unit,
+    onImportSmartCsv: () -> Unit,
+    onExportAllCsvZip: () -> Unit,
+    onImportAllCsvZip: () -> Unit,
+    onImportWorkoutsCsv: () -> Unit,
+    onExportWorkoutsCsv: () -> Unit,
+    onImportTemplatesCsv: () -> Unit,
+    onExportTemplatesCsv: () -> Unit,
+    onImportExercisesCsv: () -> Unit,
+    onExportExercisesCsv: () -> Unit,
+    onImportBodyCsv: () -> Unit,
+    onExportBodyCsv: () -> Unit,
+    onImportConfigCsv: () -> Unit,
+    onExportConfigCsv: () -> Unit,
+    onImportFitNotesSqlite: () -> Unit,
+    onExportRawDb: () -> Unit,
+    onSetBarbellWeightKg: (Double) -> Unit,
+    onSetSleepTargetHours: (Double) -> Unit,
+    onSetWebhookConfig: (String?, String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var showWebhookDialog by remember { mutableStateOf(false) }
+    var expandCsvDatasets by remember { mutableStateOf(false) }
+
+    val barWeight = persistedSyncState?.barbellWeightKg ?: 20.0
+    val sleepTarget = persistedSyncState?.sleepTargetHours ?: 7.5
+    val webhookUrl = persistedSyncState?.webhookUrl ?: WebhookClient.DEFAULT_ENDPOINT_URL
+    val webhookToken = persistedSyncState?.webhookToken ?: WebhookClient.DEFAULT_TOKEN
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(RepsColors.Canvas),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = RepsColors.TextPrimary,
+                )
+            }
+            Text(
+                text = "Data & Settings",
+                style = MaterialTheme.typography.titleLarge,
+                color = RepsColors.TextPrimary,
+            )
+        }
+        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Daily-use Configuration placed first so settings sit immediately above the fold
+            FlatCard {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RepsColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Barbell Weight", style = MaterialTheme.typography.titleSmall, color = RepsColors.TextPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(20.0, 15.0, 10.0).forEach { kg ->
+                            FlatFilterChip(
+                                label = "${formatKgCompact(kg)} kg",
+                                selected = abs(barWeight - kg) < 0.01,
+                                onClick = { onSetBarbellWeightKg(kg) },
+                                modifier = Modifier.weight(1f),
+                                horizontalPadding = 6.dp,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Sleep Target", style = MaterialTheme.typography.titleSmall, color = RepsColors.TextPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(7.0, 7.5, 8.0, 8.5).forEach { hrs ->
+                            FlatFilterChip(
+                                label = String.format(Locale.US, "%.1f h", hrs),
+                                selected = abs(sleepTarget - hrs) < 0.05,
+                                onClick = { onSetSleepTargetHours(hrs) },
+                                modifier = Modifier.weight(1f),
+                                horizontalPadding = 4.dp,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showWebhookDialog = true }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Sync Webhook", style = MaterialTheme.typography.titleSmall, color = RepsColors.TextPrimary)
+                        val webhookStatus = when {
+                            webhookUrl.isBlank() -> "Not configured"
+                            webhookUrl == WebhookClient.DEFAULT_ENDPOINT_URL &&
+                                webhookToken == WebhookClient.DEFAULT_TOKEN -> "Configured via local.properties"
+                            else -> "Custom endpoint configured"
+                        }
+                        Text(
+                            text = webhookStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RepsColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text("Edit", style = MaterialTheme.typography.labelLarge, color = RepsColors.Accent)
+                }
+            }
+
+            // Backup & Restore — safe Export primary, mutating Import/Restore secondary with explicit merge copy
+            FlatCard {
+                Text(
+                    text = "Backup & Restore",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RepsColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "One ZIP with all datasets. Imports merge without deleting existing data.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RepsColors.TextMuted,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onExportAllCsvZip,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RepsColors.Accent,
+                        contentColor = RepsColors.OnAccent,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                ) {
+                    Text("Export All (.zip)", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onImportSmartCsv,
+                        enabled = !isImporting,
+                        border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
+                    ) {
+                        Text(
+                            text = if (isImporting) "Importing..." else "Import Any CSV",
+                            color = RepsColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onImportAllCsvZip,
+                        enabled = !isImporting,
+                        border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
+                    ) {
+                        Text(
+                            text = "Restore (.zip)",
+                            color = RepsColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // Individual CSV Datasets collapsed by default (progressive disclosure over 10 admin buttons)
+            FlatCard(contentPadding = PaddingValues(0.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandCsvDatasets = !expandCsvDatasets }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Individual CSV Datasets (5)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = RepsColors.TextPrimary,
+                        )
+                        Text(
+                            text = "Workouts, templates, exercises, body & config",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RepsColors.TextMuted,
+                        )
+                    }
+                    Icon(
+                        imageVector = if (expandCsvDatasets) {
+                            Icons.Rounded.KeyboardArrowDown
+                        } else {
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                        },
+                        contentDescription = if (expandCsvDatasets) "Collapse CSV datasets" else "Expand CSV datasets",
+                        tint = RepsColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                if (expandCsvDatasets) {
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    CsvDatasetRow(
+                        title = "Workouts",
+                        subtitle = "FitNotes sets and notes",
+                        enabled = !isImporting,
+                        onImport = onImportWorkoutsCsv,
+                        onExport = onExportWorkoutsCsv,
+                    )
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    CsvDatasetRow(
+                        title = "Templates",
+                        subtitle = "Routines and rep ranges",
+                        enabled = !isImporting,
+                        onImport = onImportTemplatesCsv,
+                        onExport = onExportTemplatesCsv,
+                    )
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    CsvDatasetRow(
+                        title = "Exercises",
+                        subtitle = "Exercise list and cues",
+                        enabled = !isImporting,
+                        onImport = onImportExercisesCsv,
+                        onExport = onExportExercisesCsv,
+                    )
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    CsvDatasetRow(
+                        title = "Body & Sleep",
+                        subtitle = "Weight, waist, and sleep",
+                        enabled = !isImporting,
+                        onImport = onImportBodyCsv,
+                        onExport = onExportBodyCsv,
+                    )
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    CsvDatasetRow(
+                        title = "App Settings",
+                        subtitle = "Barbell, sleep goal, and sync",
+                        enabled = !isImporting,
+                        onImport = onImportConfigCsv,
+                        onExport = onExportConfigCsv,
+                    )
+                }
+            }
+
+            // FitNotes Backup & Raw SQLite
+            FlatCard(contentPadding = PaddingValues(0.dp)) {
+                Text(
+                    text = "FitNotes & Database",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RepsColors.TextPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                )
+                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                SingleActionRow(
+                    title = if (isImporting) "Importing Backup..." else "Import FitNotes or Reps Backup",
+                    subtitle = ".fitnotes or .db SQLite file",
+                    enabled = !isImporting,
+                    onClick = onImportFitNotesSqlite,
+                )
+                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                SingleActionRow(
+                    title = "Export Local Database",
+                    subtitle = "Full SQLite backup (.db)",
+                    enabled = true,
+                    onClick = onExportRawDb,
+                )
+            }
+        }
+    }
+
+    if (showWebhookDialog) {
+        WebhookConfigDialog(
+            initialUrl = webhookUrl,
+            initialToken = webhookToken,
+            onDismiss = { showWebhookDialog = false },
+            onSave = { url, token ->
+                onSetWebhookConfig(url, token)
+                showWebhookDialog = false
+            },
+            onResetDefault = {
+                onSetWebhookConfig(null, null)
+                showWebhookDialog = false
+            },
+        )
+    }
+
+    csvImportSummary?.let { summary ->
+        ImportSummaryModal(
+            title = "Workouts CSV Imported",
+            lines = summary.toUniversalSummary().lines,
+            onDismiss = onDismissCsvImportSummary,
+        )
+    }
+
+    sqliteImportSummary?.let { summary ->
+        ImportSummaryModal(
+            title = "FitNotes Backup Imported",
+            lines = listOf(
+                "Sets imported: ${summary.importedSets}",
+                "Duplicates skipped: ${summary.skippedDuplicateSets}",
+                "Exercises created: ${summary.createdExercises}",
+                "Notes & comments: ${summary.importedComments}",
+                "Body entries imported: ${summary.importedBodyMetrics}",
+                "Templates imported: ${summary.importedTemplates}",
+                "PRs flagged: ${summary.totalPrsFlagged}",
+            ),
+            onDismiss = onDismissSqliteImportSummary,
+        )
+    }
+
+    universalImportSummary?.let { summary ->
+        ImportSummaryModal(
+            title = summary.title,
+            lines = summary.lines,
+            onDismiss = onDismissUniversalImportSummary,
+        )
+    }
+}
+
+@Composable
+private fun CsvDatasetRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onImport: () -> Unit,
+    onExport: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = RepsColors.TextPrimary, maxLines = 1)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = RepsColors.TextMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(RepsColors.Canvas)
+                    .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
+                    .clickable(enabled = enabled, onClick = onImport)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Import",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (enabled) RepsColors.TextPrimary else RepsColors.TextMuted,
+                    maxLines = 1,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(RepsColors.Canvas)
+                    .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
+                    .clickable(onClick = onExport)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Export",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = RepsColors.TextPrimary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SingleActionRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (enabled) RepsColors.TextPrimary else RepsColors.TextMuted,
+            )
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = RepsColors.TextMuted)
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = RepsColors.TextMuted,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun WebhookConfigDialog(
+    initialUrl: String,
+    initialToken: String,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+    onResetDefault: () -> Unit,
+) {
+    var url by remember { mutableStateOf(initialUrl) }
+    var token by remember { mutableStateOf(initialToken) }
+    var showToken by remember { mutableStateOf(false) }
+
+    val parsedUrl = url.trim().toHttpUrlOrNull()
+    val host = parsedUrl?.host?.lowercase(Locale.ROOT).orEmpty()
+    val isIpOrLocal = host.isEmpty() ||
+        host == "localhost" ||
+        host.endsWith(".local") ||
+        host.all { it.isDigit() || it == '.' } ||
+        host.contains(':')
+    val urlValid = parsedUrl != null && parsedUrl.isHttps && host.contains('.') && !isIpOrLocal
+    val tokenValid = token.trim().isNotEmpty()
+    val valid = urlValid && tokenValid
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RepsColors.Surface,
+        title = { Text("Sync Webhook") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("HTTPS Endpoint URL") },
+                    isError = !urlValid,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text("Token") },
+                    isError = !tokenValid,
+                    singleLine = true,
+                    visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showToken = !showToken }) {
+                            Icon(
+                                imageVector = if (showToken) RepsIcons.VisibilityOff else RepsIcons.Visibility,
+                                contentDescription = if (showToken) "Hide token" else "Show token",
+                                tint = RepsColors.TextSecondary,
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = { onSave(url.trim(), token.trim()) }) {
+                Text("Save", color = if (valid) RepsColors.Accent else RepsColors.TextMuted)
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onResetDefault) { Text("Reset", color = RepsColors.Alert) }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+@Composable
+fun ImportSummaryModal(
+    title: String,
+    lines: List<String>,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RepsColors.Surface,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                lines.forEach { line ->
+                    TabularText(
+                        text = line,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RepsColors.TextSecondary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = RepsColors.Accent)
+            }
+        },
+    )
+}

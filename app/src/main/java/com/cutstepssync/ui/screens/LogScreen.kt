@@ -1,0 +1,1874 @@
+package com.cutstepssync.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cutstepssync.data.csv.FitNotesCsv
+import com.cutstepssync.data.db.ExerciseEntity
+import com.cutstepssync.data.db.ExerciseType
+import com.cutstepssync.data.db.TemplateEntity
+import com.cutstepssync.data.db.TemplateExerciseEntity
+import com.cutstepssync.data.db.TemplateWithExercises
+import com.cutstepssync.data.db.WorkoutSetEntity
+import com.cutstepssync.data.db.WorkoutSetWithExercise
+import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.ui.QueuedExerciseSlot
+import com.cutstepssync.ui.TemplateLoadMode
+import com.cutstepssync.ui.components.FlatCard
+import com.cutstepssync.ui.components.FlatPrTag
+import com.cutstepssync.ui.components.LabeledNumericBox
+import com.cutstepssync.ui.components.TabularText
+import com.cutstepssync.ui.components.formatDistanceCompact
+import com.cutstepssync.ui.components.formatKgCompact
+import com.cutstepssync.ui.components.formatKgOneDecimal
+import com.cutstepssync.ui.theme.RepsColors
+import com.cutstepssync.ui.theme.RepsIcons
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private const val DAY_PAGER_CENTER = 3650
+private const val MAX_WORKOUT_WEIGHT_KG = 1000.0
+private const val MAX_WORKOUT_REPS = 500
+
+@Composable
+fun LogScreen(
+    today: LocalDate,
+    selectedDate: LocalDate,
+    exercises: List<ExerciseEntity>,
+    allSets: List<WorkoutSetWithExercise>,
+    templates: List<TemplateWithExercises>,
+    queuedByDate: Map<String, List<QueuedExerciseSlot>>,
+    activeExerciseIdByDate: Map<String, Long>,
+    hcWriteBackEnabled: Boolean,
+    hasWriteExercisePermission: Boolean,
+    isSyncingWorkouts: Boolean,
+    isLoggingSet: Boolean = false,
+    barbellWeightKg: Double = 20.0,
+    onSelectDate: (LocalDate) -> Unit,
+    onSelectExercise: (LocalDate, Long) -> Unit,
+    onAddExerciseToDate: (LocalDate, ExerciseEntity) -> Unit,
+    onRemoveExerciseFromDate: (LocalDate, Long) -> Unit = { _, _ -> },
+    onReplaceExerciseInDate: (LocalDate, Long, ExerciseEntity, Boolean) -> Unit = { _, _, _, _ -> },
+    onReorderExerciseInDate: (LocalDate, Int, Int) -> Unit = { _, _, _ -> },
+    onClearUnloggedQueue: (LocalDate) -> Unit = {},
+    onCreateAndAddExercise: (LocalDate, String, String, ExerciseType) -> Unit,
+    onCreateExerciseOnly: (String, String, ExerciseType, (ExerciseEntity) -> Unit) -> Unit,
+    onUpdateExercise: (Long, String, String, ExerciseType) -> Unit = { _, _, _, _ -> },
+    onUpdateExerciseNotes: (Long, String) -> Unit = { _, _ -> },
+    onApplyTemplate: (LocalDate, TemplateWithExercises, TemplateLoadMode) -> Unit,
+    onSaveTemplate: (Long, String, String, List<TemplateExerciseEntity>) -> Unit,
+    onSaveDateAsTemplate: (LocalDate, String, String) -> Unit,
+    onDeleteTemplate: (TemplateEntity) -> Unit,
+    onImportTemplatesCsv: () -> Unit = {},
+    onExportTemplatesCsv: () -> Unit = {},
+    onLogSet: (
+        date: LocalDate,
+        exerciseId: Long,
+        weightKg: Double?,
+        reps: Int?,
+        distance: Double?,
+        distanceUnit: String?,
+        durationSec: Int?,
+        comment: String?,
+    ) -> Unit,
+    onUpdateSet: (WorkoutSetEntity) -> Unit,
+    onDeleteSetWithUndo: (WorkoutSetEntity) -> Unit,
+    onOpenExerciseStats: (Long) -> Unit,
+    onFinishWorkout: (LocalDate, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pagerAnchorEpochDay = rememberSaveable { today.toEpochDay() }
+    val pagerAnchorDate = remember(pagerAnchorEpochDay) { LocalDate.ofEpochDay(pagerAnchorEpochDay) }
+    val initialPage = remember(pagerAnchorDate, selectedDate) {
+        (DAY_PAGER_CENTER + ChronoUnit.DAYS.between(pagerAnchorDate, selectedDate).toInt())
+            .coerceIn(0, DAY_PAGER_CENTER * 2)
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialPage,
+        pageCount = { DAY_PAGER_CENTER * 2 + 1 },
+    )
+    val scope = rememberCoroutineScope()
+
+    val latestSelectedDate by rememberUpdatedState(selectedDate)
+    val latestOnSelectDate by rememberUpdatedState(onSelectDate)
+    var lastEmittedPagerDate by remember { mutableStateOf<LocalDate?>(null) }
+
+    LaunchedEffect(selectedDate, pagerAnchorDate) {
+        if (selectedDate == lastEmittedPagerDate) {
+            lastEmittedPagerDate = null
+            return@LaunchedEffect
+        }
+        val rawDelta = ChronoUnit.DAYS.between(pagerAnchorDate, selectedDate)
+        if (rawDelta !in -DAY_PAGER_CENTER.toLong()..DAY_PAGER_CENTER.toLong()) return@LaunchedEffect
+        val targetPage = (DAY_PAGER_CENTER + rawDelta.toInt()).coerceIn(0, DAY_PAGER_CENTER * 2)
+        if (!pagerState.isScrollInProgress && pagerState.currentPage != targetPage) {
+            pagerState.scrollToPage(targetPage)
+        }
+    }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { settled ->
+                val pageDate = pagerAnchorDate.plusDays((settled - DAY_PAGER_CENTER).toLong())
+                if (pageDate != latestSelectedDate) {
+                    lastEmittedPagerDate = pageDate
+                    latestOnSelectDate(pageDate)
+                }
+            }
+    }
+
+    var showTemplatesSheet by remember { mutableStateOf(false) }
+    var pendingTemplateLoad by remember { mutableStateOf<Pair<LocalDate, TemplateWithExercises>?>(null) }
+    var editingTemplate by remember { mutableStateOf<TemplateWithExercises?>(null) }
+    var showTemplateBuilder by remember { mutableStateOf(false) }
+    var showSaveTodayTemplateDialog by remember { mutableStateOf(false) }
+    var showExerciseSearchSheet by remember { mutableStateOf(false) }
+    var replacingExercise by remember { mutableStateOf<Pair<LocalDate, ExerciseEntity>?>(null) }
+    var pendingReplaceWithSets by remember { mutableStateOf<Triple<LocalDate, ExerciseEntity, ExerciseEntity>?>(null) }
+    var showQueueManagerSheet by remember { mutableStateOf(false) }
+    var showFinishSheet by remember { mutableStateOf(false) }
+    var plateCalcWeightKg by remember { mutableStateOf<Double?>(null) }
+    var editingSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
+    var commentingSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
+    var notesExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
+    var editingExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
+
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
+    val setsByDate = remember(allSets) { allSets.groupBy { it.set.date } }
+    val setsByExerciseId = remember(allSets) {
+        allSets.groupBy { it.exercise.id }.mapValues { (_, items) -> items.map { it.set } }
+    }
+    val currentDateKey = selectedDate.toString()
+    val currentDaySets = setsByDate[currentDateKey].orEmpty()
+    val todayExerciseIds = remember(currentDaySets, queuedByDate, currentDateKey) {
+        buildSet {
+            currentDaySets.forEach { add(it.exercise.id) }
+            queuedByDate[currentDateKey].orEmpty().forEach { add(it.exerciseId) }
+        }
+    }
+
+    fun requestTemplateLoad(date: LocalDate, tpl: TemplateWithExercises) {
+        val dateKey = date.toString()
+        val hasExisting = setsByDate[dateKey].orEmpty().isNotEmpty() ||
+            queuedByDate[dateKey].orEmpty().isNotEmpty()
+        if (hasExisting) {
+            pendingTemplateLoad = date to tpl
+        } else {
+            onApplyTemplate(date, tpl, TemplateLoadMode.REPLACE)
+        }
+    }
+
+    fun handleReplacementPicked(date: LocalDate, oldEx: ExerciseEntity, newEx: ExerciseEntity) {
+        val loggedCount = setsByDate[date.toString()].orEmpty().count { it.exercise.id == oldEx.id }
+        if (loggedCount > 0) {
+            pendingReplaceWithSets = Triple(date, oldEx, newEx)
+        } else {
+            onReplaceExerciseInDate(date, oldEx.id, newEx, false)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(RepsColors.Canvas),
+    ) {
+        // Single-row top bar sized so past dates + Today + Finish + icons never crush at fontScale 1.25+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
+                        }
+                    },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = "Previous day",
+                        tint = RepsColors.TextSecondary,
+                    )
+                }
+
+                val yearDateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, ''yy", Locale.US) }
+                val dateLabel = when {
+                    selectedDate == today -> "Today, ${selectedDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))}"
+                    selectedDate.year != today.year -> selectedDate.format(yearDateFmt)
+                    else -> selectedDate.format(dateFormatter)
+                }
+                Text(
+                    text = dateLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RepsColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            val todayPage = (DAY_PAGER_CENTER + ChronoUnit.DAYS.between(pagerAnchorDate, today).toInt())
+                                .coerceIn(0, DAY_PAGER_CENTER * 2)
+                            scope.launch { pagerState.animateScrollToPage(todayPage) }
+                        }
+                        .padding(horizontal = 3.dp, vertical = 6.dp),
+                )
+
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            pagerState.animateScrollToPage(
+                                (pagerState.currentPage + 1).coerceAtMost(DAY_PAGER_CENTER * 2),
+                            )
+                        }
+                    },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Next day",
+                        tint = RepsColors.TextSecondary,
+                    )
+                }
+
+                if (selectedDate != today) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(RepsColors.Surface)
+                            .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
+                            .clickable {
+                                val todayPage = (DAY_PAGER_CENTER + ChronoUnit.DAYS.between(pagerAnchorDate, today).toInt())
+                                    .coerceIn(0, DAY_PAGER_CENTER * 2)
+                                scope.launch { pagerState.animateScrollToPage(todayPage) }
+                            }
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (selectedDate.isAfter(today)) "← Today" else "Today →",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RepsColors.Accent,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                // Keep Finish in the top bar for today only (past-day finish/sync lives in the exercise ⋮ menu)
+                if (currentDaySets.isNotEmpty() && selectedDate == today) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 30.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(RepsColors.GainSubtle)
+                            .border(1.dp, RepsColors.Gain.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .clickable { showFinishSheet = true }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Finish",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.Gain,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                }
+                IconButton(
+                    onClick = { showTemplatesSheet = true },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = RepsIcons.Layers,
+                        contentDescription = "Templates",
+                        tint = RepsColors.TextSecondary,
+                    )
+                }
+                IconButton(
+                    onClick = { showExerciseSearchSheet = true },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add exercise",
+                        tint = RepsColors.Accent,
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) { page ->
+            val pageDate = pagerAnchorDate.plusDays((page - DAY_PAGER_CENTER).toLong())
+            DayWorkoutPage(
+                date = pageDate,
+                exercises = exercises,
+                daySets = setsByDate[pageDate.toString()].orEmpty(),
+                setsByExerciseId = setsByExerciseId,
+                templates = templates,
+                queuedSlots = queuedByDate[pageDate.toString()].orEmpty(),
+                explicitActiveExerciseId = activeExerciseIdByDate[pageDate.toString()],
+                isLoggingSet = isLoggingSet,
+                onSelectExercise = { exId -> onSelectExercise(pageDate, exId) },
+                onRemoveExerciseFromQueue = { exId -> onRemoveExerciseFromDate(pageDate, exId) },
+                onReplaceExerciseRequest = { ex -> replacingExercise = pageDate to ex },
+                onOpenQueueManager = { showQueueManagerSheet = true },
+                onApplyTemplate = { tpl -> requestTemplateLoad(pageDate, tpl) },
+                onEditTemplate = { tpl ->
+                    editingTemplate = tpl
+                    showTemplateBuilder = true
+                },
+                onOpenTemplates = { showTemplatesSheet = true },
+                onOpenAddExercise = { showExerciseSearchSheet = true },
+                onOpenExerciseStats = onOpenExerciseStats,
+                onOpenEditExercise = { ex -> editingExercise = ex },
+                onOpenExerciseNotes = { ex -> notesExercise = ex },
+                onOpenPlateCalc = { w -> plateCalcWeightKg = w },
+                onOpenFinishSheet = { showFinishSheet = true },
+                isToday = pageDate == today,
+                onLogSet = { exId, w, r, d, du, dur, comment ->
+                    onLogSet(pageDate, exId, w, r, d, du, dur, comment)
+                },
+                onEditSet = { editingSet = it },
+                onCommentSet = { commentingSet = it },
+                onDeleteSet = onDeleteSetWithUndo,
+            )
+        }
+    }
+
+    if (showTemplatesSheet) {
+        TemplatesModalSheet(
+            templates = templates,
+            canSaveToday = currentDaySets.isNotEmpty() || queuedByDate[currentDateKey].orEmpty().isNotEmpty(),
+            isToday = selectedDate == today,
+            onDismiss = { showTemplatesSheet = false },
+            onSelectTemplate = { tpl ->
+                showTemplatesSheet = false
+                requestTemplateLoad(selectedDate, tpl)
+            },
+            onCreateNew = {
+                editingTemplate = null
+                showTemplatesSheet = false
+                showTemplateBuilder = true
+            },
+            onEditTemplate = { tpl ->
+                editingTemplate = tpl
+                showTemplatesSheet = false
+                showTemplateBuilder = true
+            },
+            onDeleteTemplate = onDeleteTemplate,
+            onSaveTodayAsTemplate = {
+                showTemplatesSheet = false
+                showSaveTodayTemplateDialog = true
+            },
+            onImportTemplatesCsv = {
+                showTemplatesSheet = false
+                onImportTemplatesCsv()
+            },
+            onExportTemplatesCsv = {
+                showTemplatesSheet = false
+                onExportTemplatesCsv()
+            },
+        )
+    }
+
+    if (showTemplateBuilder) {
+        TemplateBuilderModalSheet(
+            existing = editingTemplate,
+            exercises = exercises,
+            allSets = allSets,
+            onDismiss = { showTemplateBuilder = false },
+            onCreateExercise = onCreateExerciseOnly,
+            onSave = { id, name, hex, items ->
+                onSaveTemplate(id, name, hex, items)
+                showTemplateBuilder = false
+            },
+        )
+    }
+
+    if (showSaveTodayTemplateDialog) {
+        SaveTodayTemplateDialog(
+            existingTemplateNames = templates.map { it.template.name },
+            isToday = selectedDate == today,
+            onDismiss = { showSaveTodayTemplateDialog = false },
+            onConfirm = { name, hex ->
+                onSaveDateAsTemplate(selectedDate, name, hex)
+                showSaveTodayTemplateDialog = false
+            },
+        )
+    }
+
+    if (showExerciseSearchSheet) {
+        ExerciseSearchModalSheet(
+            exercises = exercises,
+            allSets = allSets,
+            todayExerciseIds = todayExerciseIds,
+            onDismiss = { showExerciseSearchSheet = false },
+            onSelectExercise = { ex ->
+                onAddExerciseToDate(selectedDate, ex)
+                showExerciseSearchSheet = false
+            },
+            onCreateExercise = { name, category, type ->
+                onCreateAndAddExercise(selectedDate, name, category, type)
+                showExerciseSearchSheet = false
+            },
+        )
+    }
+
+    pendingTemplateLoad?.let { (targetDate, tpl) ->
+        val dayHasLoggedSets = setsByDate[targetDate.toString()].orEmpty().isNotEmpty()
+        TemplateLoadModeDialog(
+            templateName = tpl.template.name,
+            hasLoggedSets = dayHasLoggedSets,
+            isToday = targetDate == today,
+            onDismiss = { pendingTemplateLoad = null },
+            onReplace = {
+                onApplyTemplate(targetDate, tpl, TemplateLoadMode.REPLACE)
+                pendingTemplateLoad = null
+            },
+            onAppend = {
+                onApplyTemplate(targetDate, tpl, TemplateLoadMode.APPEND)
+                pendingTemplateLoad = null
+            },
+        )
+    }
+
+    replacingExercise?.let { (targetDate, oldEx) ->
+        ExerciseSearchModalSheet(
+            exercises = exercises,
+            allSets = allSets,
+            todayExerciseIds = todayExerciseIds,
+            replacingExerciseName = oldEx.name,
+            initialCategory = oldEx.category,
+            excludedExerciseId = oldEx.id,
+            onDismiss = { replacingExercise = null },
+            onSelectExercise = { newEx ->
+                replacingExercise = null
+                handleReplacementPicked(targetDate, oldEx, newEx)
+            },
+            onCreateExercise = { name, category, type ->
+                onCreateExerciseOnly(name, category, type) { created ->
+                    replacingExercise = null
+                    handleReplacementPicked(targetDate, oldEx, created)
+                }
+            },
+        )
+    }
+
+    pendingReplaceWithSets?.let { (targetDate, oldEx, newEx) ->
+        val loggedCount = setsByDate[targetDate.toString()].orEmpty().count { it.exercise.id == oldEx.id }
+        ReplaceLoggedExerciseDialog(
+            oldExerciseName = oldEx.name,
+            newExerciseName = newEx.name,
+            loggedSetCount = loggedCount,
+            isToday = targetDate == today,
+            onDismiss = { pendingReplaceWithSets = null },
+            onMoveSets = {
+                onReplaceExerciseInDate(targetDate, oldEx.id, newEx, true)
+                pendingReplaceWithSets = null
+            },
+            onKeepSetsAndAddNext = {
+                onReplaceExerciseInDate(targetDate, oldEx.id, newEx, false)
+                pendingReplaceWithSets = null
+            },
+        )
+    }
+
+    if (showQueueManagerSheet) {
+        val exerciseById = remember(exercises, templates) {
+            buildMap {
+                templates.forEach { tpl ->
+                    tpl.orderedItems.forEach { item -> put(item.exercise.id, item.exercise) }
+                }
+                exercises.forEach { put(it.id, it) }
+            }
+        }
+        val currentQueueEntries = remember(queuedByDate, currentDateKey, currentDaySets, exerciseById) {
+            val result = mutableListOf<Pair<ExerciseEntity, QueuedExerciseSlot>>()
+            val seen = mutableSetOf<Long>()
+            queuedByDate[currentDateKey].orEmpty().forEach { slot ->
+                val ex = exerciseById[slot.exerciseId] ?: return@forEach
+                if (seen.add(ex.id)) result.add(ex to slot)
+            }
+            currentDaySets.forEach { item ->
+                if (seen.add(item.exercise.id)) {
+                    result.add(item.exercise to QueuedExerciseSlot(item.exercise.id))
+                }
+            }
+            result
+        }
+        val setCountsByEx = remember(currentDaySets) {
+            currentDaySets.groupingBy { it.exercise.id }.eachCount()
+        }
+        DayQueueManagerModalSheet(
+            entries = currentQueueEntries,
+            loggedCountsByExerciseId = setCountsByEx,
+            isToday = selectedDate == today,
+            onDismiss = { showQueueManagerSheet = false },
+            onMove = { from, to -> onReorderExerciseInDate(selectedDate, from, to) },
+            onReplace = { ex ->
+                showQueueManagerSheet = false
+                replacingExercise = selectedDate to ex
+            },
+            onRemove = { exId -> onRemoveExerciseFromDate(selectedDate, exId) },
+            onClearUnlogged = {
+                onClearUnloggedQueue(selectedDate)
+                showQueueManagerSheet = false
+            },
+        )
+    }
+
+    if (showFinishSheet) {
+        val summary = remember(allSets, currentDateKey) {
+            WorkoutAnalytics.summarizeSession(currentDateKey, allSets)
+        }
+        SessionRecapModalSheet(
+            date = selectedDate,
+            summary = summary,
+            hcWriteBackEnabled = hcWriteBackEnabled,
+            hasWriteExercisePermission = hasWriteExercisePermission,
+            isSyncing = isSyncingWorkouts,
+            onDismiss = { showFinishSheet = false },
+            onConfirmFinish = { writeToHc ->
+                onFinishWorkout(selectedDate, writeToHc)
+                showFinishSheet = false
+            },
+        )
+    }
+
+    plateCalcWeightKg?.let { weight ->
+        PlateCalculatorDialog(
+            targetWeightKg = weight,
+            defaultBarWeightKg = barbellWeightKg,
+            onDismiss = { plateCalcWeightKg = null },
+        )
+    }
+
+    editingExercise?.let { targetEx ->
+        val freshEx = exercises.firstOrNull { it.id == targetEx.id } ?: targetEx
+        EditExerciseDialog(
+            exercise = freshEx,
+            onDismiss = { editingExercise = null },
+            onSave = { newName, newCategory, newType ->
+                onUpdateExercise(freshEx.id, newName, newCategory, newType)
+                editingExercise = null
+            },
+        )
+    }
+
+    notesExercise?.let { targetEx ->
+        val freshEx = exercises.firstOrNull { it.id == targetEx.id }
+            ?: allSets.firstOrNull { it.exercise.id == targetEx.id }?.exercise
+            ?: targetEx
+        ExerciseNotesDialog(
+            exerciseName = freshEx.name,
+            initialNotes = freshEx.notes,
+            onDismiss = { notesExercise = null },
+            onSave = { updatedNotes ->
+                onUpdateExerciseNotes(freshEx.id, updatedNotes)
+                notesExercise = null
+            },
+        )
+    }
+
+    editingSet?.let { target ->
+        val ex = exercises.firstOrNull { it.id == target.exerciseId }
+            ?: allSets.firstOrNull { it.exercise.id == target.exerciseId }?.exercise
+        EditSetDialog(
+            set = target,
+            exerciseType = ex?.type ?: ExerciseType.WEIGHT_REPS,
+            onDismiss = { editingSet = null },
+            onSave = { updated ->
+                onUpdateSet(updated)
+                editingSet = null
+            },
+            onDelete = {
+                onDeleteSetWithUndo(target)
+                editingSet = null
+            },
+        )
+    }
+
+    commentingSet?.let { target ->
+        SetCommentDialog(
+            initialComment = target.comment.orEmpty(),
+            onDismiss = { commentingSet = null },
+            onSave = { text ->
+                onUpdateSet(target.copy(comment = text.trim().takeIf { it.isNotEmpty() }))
+                commentingSet = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun DayWorkoutPage(
+    date: LocalDate,
+    exercises: List<ExerciseEntity>,
+    daySets: List<WorkoutSetWithExercise>,
+    setsByExerciseId: Map<Long, List<WorkoutSetEntity>>,
+    templates: List<TemplateWithExercises>,
+    queuedSlots: List<QueuedExerciseSlot>,
+    explicitActiveExerciseId: Long?,
+    isLoggingSet: Boolean,
+    onSelectExercise: (Long) -> Unit,
+    onRemoveExerciseFromQueue: (Long) -> Unit,
+    onReplaceExerciseRequest: (ExerciseEntity) -> Unit = {},
+    onOpenQueueManager: () -> Unit = {},
+    onApplyTemplate: (TemplateWithExercises) -> Unit,
+    onEditTemplate: (TemplateWithExercises) -> Unit = {},
+    onOpenTemplates: () -> Unit,
+    onOpenAddExercise: () -> Unit,
+    onOpenExerciseStats: (Long) -> Unit,
+    onOpenEditExercise: (ExerciseEntity) -> Unit = {},
+    onOpenExerciseNotes: (ExerciseEntity) -> Unit,
+    onOpenPlateCalc: (Double) -> Unit,
+    onOpenFinishSheet: () -> Unit = {},
+    isToday: Boolean = true,
+    onLogSet: (
+        exerciseId: Long,
+        weightKg: Double?,
+        reps: Int?,
+        distance: Double?,
+        distanceUnit: String?,
+        durationSec: Int?,
+        comment: String?,
+    ) -> Unit,
+    onEditSet: (WorkoutSetEntity) -> Unit,
+    onCommentSet: (WorkoutSetEntity) -> Unit,
+    onDeleteSet: (WorkoutSetEntity) -> Unit,
+) {
+    val dateKey = date.toString()
+    val haptic = LocalHapticFeedback.current
+    @OptIn(ExperimentalLayoutApi::class)
+    val imeVisible = WindowInsets.isImeVisible
+    val exerciseById = remember(exercises, templates) {
+        buildMap {
+            templates.forEach { tpl ->
+                tpl.orderedItems.forEach { item -> put(item.exercise.id, item.exercise) }
+            }
+            exercises.forEach { put(it.id, it) }
+        }
+    }
+
+    val queueEntries = remember(queuedSlots, daySets, exerciseById) {
+        val result = mutableListOf<Pair<ExerciseEntity, QueuedExerciseSlot>>()
+        val seen = mutableSetOf<Long>()
+        queuedSlots.forEach { slot ->
+            val ex = exerciseById[slot.exerciseId] ?: return@forEach
+            if (seen.add(ex.id)) result.add(ex to slot)
+        }
+        daySets.forEach { item ->
+            if (seen.add(item.exercise.id)) {
+                result.add(item.exercise to QueuedExerciseSlot(item.exercise.id))
+            }
+        }
+        result
+    }
+
+    if (queueEntries.isEmpty()) {
+        EmptyDayState(
+            templates = templates,
+            onApplyTemplate = onApplyTemplate,
+            onEditTemplate = onEditTemplate,
+            onOpenTemplates = onOpenTemplates,
+            onOpenAddExercise = onOpenAddExercise,
+        )
+        return
+    }
+
+    val activeIndex = remember(queueEntries, explicitActiveExerciseId) {
+        val idx = queueEntries.indexOfFirst { it.first.id == explicitActiveExerciseId }
+        if (idx >= 0) idx else 0
+    }
+    val (activeExercise, activeSlot) = queueEntries[activeIndex]
+
+    val queueRowState = rememberLazyListState()
+    LaunchedEffect(activeIndex) {
+        if (activeIndex in queueEntries.indices) {
+            queueRowState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
+        }
+    }
+
+    val allSetsForActive = setsByExerciseId[activeExercise.id].orEmpty()
+    val todaySetsForActive = remember(daySets, activeExercise.id) {
+        daySets.filter { it.exercise.id == activeExercise.id }.map { it.set }
+    }
+    val priorLastSet = remember(allSetsForActive, dateKey) {
+        allSetsForActive.lastOrNull { it.date < dateKey }
+    }
+    val priorTopLabel = remember(activeExercise, allSetsForActive, dateKey) {
+        WorkoutAnalytics.buildPriorTopSetLabel(activeExercise, allSetsForActive, dateKey)
+    }
+    val seedSet = todaySetsForActive.lastOrNull() ?: priorLastSet
+
+    var weightText by remember(activeExercise.id, dateKey) {
+        mutableStateOf(
+            when (activeExercise.type) {
+                ExerciseType.BODYWEIGHT_REPS -> seedSet?.weightKg?.takeIf { it > 0.0 }?.let(::formatKgCompact).orEmpty()
+                else -> seedSet?.weightKg?.let(::formatKgCompact).orEmpty()
+            },
+        )
+    }
+    var repsText by remember(activeExercise.id, dateKey) {
+        mutableStateOf((seedSet?.reps ?: activeSlot.targetReps)?.toString().orEmpty())
+    }
+    var distanceText by remember(activeExercise.id, dateKey) {
+        mutableStateOf(seedSet?.distance?.let(::formatDistanceCompact).orEmpty())
+    }
+    var distanceUnit by remember(activeExercise.id, dateKey) {
+        mutableStateOf(seedSet?.distanceUnit ?: "km")
+    }
+    var timeText by remember(activeExercise.id, dateKey) {
+        mutableStateOf(seedSet?.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty())
+    }
+    var showHistorySheet by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
+    var headerMenuExpanded by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
+
+    val parsedWeight = weightText.replace(',', '.').trim().toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it in 0.0..MAX_WORKOUT_WEIGHT_KG }
+    val parsedReps = repsText.trim().toIntOrNull()?.takeIf { it in 1..MAX_WORKOUT_REPS }
+    val maxDistForUnit = if (distanceUnit.equals("m", ignoreCase = true) ||
+        distanceUnit.equals("ft", ignoreCase = true) ||
+        distanceUnit.equals("yd", ignoreCase = true)
+    ) 1_000_000.0 else 1000.0
+    val parsedDistance = distanceText.replace(',', '.').trim().toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it in 0.0..maxDistForUnit }
+    val parsedDuration = FitNotesCsv.parseDurationSeconds(timeText)?.takeIf { it > 0 }
+
+    val canSave = !isLoggingSet && when (activeExercise.type) {
+        ExerciseType.WEIGHT_REPS -> parsedWeight != null && parsedReps != null
+        ExerciseType.BODYWEIGHT_REPS -> parsedReps != null && (weightText.isBlank() || parsedWeight != null)
+        ExerciseType.DISTANCE_TIME -> (distanceText.isBlank() || parsedDistance != null) &&
+            (timeText.isBlank() || parsedDuration != null) &&
+            ((parsedDistance != null && parsedDistance > 0.0) || parsedDuration != null)
+        ExerciseType.TIME -> parsedDuration != null
+    }
+
+    fun submitSet() {
+        if (!canSave) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        when (activeExercise.type) {
+            ExerciseType.WEIGHT_REPS -> onLogSet(
+                activeExercise.id,
+                parsedWeight,
+                parsedReps,
+                null,
+                null,
+                null,
+                null,
+            )
+            ExerciseType.BODYWEIGHT_REPS -> onLogSet(
+                activeExercise.id,
+                parsedWeight ?: 0.0,
+                parsedReps,
+                null,
+                null,
+                null,
+                null,
+            )
+            ExerciseType.DISTANCE_TIME -> onLogSet(
+                activeExercise.id,
+                null,
+                null,
+                parsedDistance,
+                if (parsedDistance != null) distanceUnit else null,
+                parsedDuration,
+                null,
+            )
+            ExerciseType.TIME -> onLogSet(
+                activeExercise.id,
+                null,
+                null,
+                null,
+                null,
+                parsedDuration,
+                null,
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        // Exercise Queue Strip (grows gracefully at high fontScale)
+        LazyRow(
+            state = queueRowState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items(queueEntries, key = { it.first.id }) { (exercise, slot) ->
+                val isSelected = exercise.id == activeExercise.id
+                val loggedCount = daySets.count { it.exercise.id == exercise.id }
+                val targetMet = slot.targetSets != null && loggedCount >= slot.targetSets
+                val progress = when {
+                    slot.targetSets != null -> " $loggedCount/${slot.targetSets}"
+                    loggedCount > 0 -> " ($loggedCount)"
+                    else -> ""
+                }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .widthIn(max = 176.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSelected) RepsColors.SurfaceRaised else RepsColors.Surface)
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) RepsColors.Accent else RepsColors.Border,
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .clickable { onSelectExercise(exercise.id) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = exercise.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isSelected) RepsColors.TextPrimary else RepsColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (progress.isNotEmpty()) {
+                        TabularText(
+                            text = progress,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = when {
+                                targetMet -> RepsColors.Gain
+                                isSelected -> RepsColors.Accent
+                                else -> RepsColors.TextMuted
+                            },
+                        )
+                    }
+                    if (targetMet) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = RepsColors.Gain,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 12.dp),
+        ) {
+            // Single-line Exercise Header Row (exact 52.dp at 1.0x, expands cleanly at high fontScale)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onOpenExerciseNotes(activeExercise) }
+                        .padding(end = 4.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = activeExercise.name,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 16.5.sp,
+                            lineHeight = 20.sp,
+                            letterSpacing = (-0.2).sp,
+                        ),
+                        color = RepsColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val targetLabel = activeSlot.formatTargetScheme(activeExercise.type)
+                        val baseSubtitle = listOfNotNull(
+                            if (targetLabel == null || priorTopLabel == null) activeExercise.category else null,
+                            targetLabel,
+                            priorTopLabel,
+                        ).joinToString(" · ")
+                        TabularText(
+                            text = baseSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RepsColors.TextMuted,
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (activeExercise.notes.isNotBlank()) {
+                            Text(
+                                text = "· Cue",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RepsColors.Accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                // Compact 38.dp action buttons: Replace + History + Overflow Menu
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    IconButton(
+                        onClick = { onReplaceExerciseRequest(activeExercise) },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = RepsIcons.SwapHoriz,
+                            contentDescription = "Replace exercise",
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { showHistorySheet = true },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = RepsIcons.History,
+                            contentDescription = "Exercise history",
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { headerMenuExpanded = true },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Exercise options",
+                                tint = RepsColors.TextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = headerMenuExpanded,
+                            onDismissRequest = { headerMenuExpanded = false },
+                            containerColor = RepsColors.SurfaceRaised,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Replace Exercise") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onReplaceExerciseRequest(activeExercise)
+                                },
+                            )
+                            if (todaySetsForActive.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Remove from Day", color = RepsColors.Alert) },
+                                    onClick = {
+                                        headerMenuExpanded = false
+                                        onRemoveExerciseFromQueue(activeExercise.id)
+                                    },
+                                )
+                            }
+                            if (queueEntries.size > 1) {
+                                DropdownMenuItem(
+                                    text = { Text("Reorder / Manage Day") },
+                                    onClick = {
+                                        headerMenuExpanded = false
+                                        onOpenQueueManager()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Exercise Statistics") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onOpenExerciseStats(activeExercise.id)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Edit Exercise") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onOpenEditExercise(activeExercise)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (activeExercise.notes.isNotBlank()) "Edit Exercise Cue" else "Add Exercise Cue")
+                                },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onOpenExerciseNotes(activeExercise)
+                                },
+                            )
+                            if (activeExercise.type == ExerciseType.WEIGHT_REPS) {
+                                DropdownMenuItem(
+                                    text = { Text("Plate Calculator") },
+                                    onClick = {
+                                        headerMenuExpanded = false
+                                        onOpenPlateCalc(parsedWeight ?: seedSet?.weightKg ?: 20.0)
+                                    },
+                                )
+                            }
+                            if (!isToday && daySets.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Finish & Sync Workout") },
+                                    onClick = {
+                                        headerMenuExpanded = false
+                                        onOpenFinishSheet()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pixel-locked Direct Numeric Input Row + Confident Wide Save Button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (activeExercise.type) {
+                    ExerciseType.WEIGHT_REPS -> {
+                        LabeledNumericBox(
+                            label = "Weight (kg)",
+                            value = weightText,
+                            onValueChange = { weightText = it },
+                            isError = weightText.isNotBlank() && parsedWeight == null,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
+                            modifier = Modifier.weight(0.39f),
+                        )
+                        LabeledNumericBox(
+                            label = "Reps",
+                            value = repsText,
+                            onValueChange = { repsText = it },
+                            isError = repsText.isNotBlank() && parsedReps == null,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            modifier = Modifier.weight(0.28f),
+                        )
+                    }
+
+                    ExerciseType.BODYWEIGHT_REPS -> {
+                        LabeledNumericBox(
+                            label = "Reps",
+                            value = repsText,
+                            onValueChange = { repsText = it },
+                            isError = repsText.isNotBlank() && parsedReps == null,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Next,
+                            ),
+                            modifier = Modifier.weight(0.39f),
+                        )
+                        LabeledNumericBox(
+                            label = "Added (kg)",
+                            value = weightText,
+                            onValueChange = { weightText = it },
+                            isError = weightText.isNotBlank() && parsedWeight == null,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            modifier = Modifier.weight(0.28f),
+                        )
+                    }
+
+                    ExerciseType.DISTANCE_TIME -> {
+                        LabeledNumericBox(
+                            label = "Distance ($distanceUnit)",
+                            value = distanceText,
+                            onValueChange = { distanceText = it },
+                            isError = distanceText.isNotBlank() && parsedDistance == null,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
+                            modifier = Modifier.weight(0.32f),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val currentVal = distanceText.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+                                val metersFactor = when (distanceUnit.lowercase(Locale.ROOT)) {
+                                    "km" -> 1000.0
+                                    "m" -> 1.0
+                                    "mi" -> 1609.344
+                                    "ft" -> 0.3048
+                                    "yd" -> 0.9144
+                                    else -> 1.0
+                                }
+                                val targetUnit = if (distanceUnit.equals("km", ignoreCase = true)) "m" else "km"
+                                distanceUnit = targetUnit
+                                if (currentVal != null) {
+                                    val meters = currentVal * metersFactor
+                                    distanceText = if (targetUnit == "m") {
+                                        formatDistanceCompact(meters)
+                                    } else {
+                                        formatDistanceCompact(meters / 1000.0)
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp)
+                                .height(48.dp),
+                        ) {
+                            Text(distanceUnit, color = RepsColors.TextSecondary, maxLines = 1)
+                        }
+                        LabeledNumericBox(
+                            label = "Time (MM:SS)",
+                            value = timeText,
+                            onValueChange = { timeText = it },
+                            isError = timeText.isNotBlank() && parsedDuration == null,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            modifier = Modifier.weight(0.32f),
+                        )
+                    }
+
+                    ExerciseType.TIME -> {
+                        LabeledNumericBox(
+                            label = "Time (MM:SS)",
+                            value = timeText,
+                            onValueChange = { timeText = it },
+                            isError = timeText.isNotBlank() && parsedDuration == null,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            modifier = Modifier.weight(0.66f),
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = { submitSet() },
+                    enabled = canSave,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RepsColors.Accent,
+                        contentColor = RepsColors.OnAccent,
+                        disabledContainerColor = RepsColors.InputSurface,
+                        disabledContentColor = RepsColors.TextMuted,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    modifier = Modifier
+                        .weight(0.33f)
+                        .height(48.dp),
+                ) {
+                    Text(
+                        text = "Save",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
+            }
+
+            val inputValidationError = when (activeExercise.type) {
+                ExerciseType.WEIGHT_REPS -> when {
+                    weightText.isNotBlank() && parsedWeight == null -> "Enter weight between 0 and 1,000 kg"
+                    repsText.isNotBlank() && parsedReps == null -> "Enter reps between 1 and 500"
+                    else -> null
+                }
+                ExerciseType.BODYWEIGHT_REPS -> when {
+                    repsText.isNotBlank() && parsedReps == null -> "Enter reps between 1 and 500"
+                    weightText.isNotBlank() && parsedWeight == null -> "Enter added weight between 0 and 1,000 kg"
+                    else -> null
+                }
+                ExerciseType.DISTANCE_TIME -> when {
+                    distanceText.isNotBlank() && parsedDistance == null -> "Enter a valid distance"
+                    timeText.isNotBlank() && parsedDuration == null -> "Use MM:SS format (e.g. 14:30)"
+                    else -> null
+                }
+                ExerciseType.TIME -> if (timeText.isNotBlank() && parsedDuration == null) {
+                    "Use MM:SS format (e.g. 1:30)"
+                } else {
+                    null
+                }
+            }
+            if (inputValidationError != null) {
+                Text(
+                    text = inputValidationError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RepsColors.Alert,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+
+            // Single-container Sets Table with crisp 1.dp hairlines (zero double borders, notes collapsed)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(bottom = 12.dp),
+            ) {
+                if (todaySetsForActive.isEmpty()) {
+                    item(key = "empty_sets_state") {
+                        FlatCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                        ) {
+                            Text(
+                                text = "No sets logged yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = RepsColors.TextSecondary,
+                            )
+                            if (priorTopLabel != null) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                TabularText(
+                                    text = priorTopLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RepsColors.TextMuted,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    item(key = "sets_card") {
+                        FlatCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                TabularText(
+                                    text = "Sets (${todaySetsForActive.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = RepsColors.TextSecondary,
+                                )
+                                val exTonnage = todaySetsForActive.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+                                if (exTonnage > 0.0) {
+                                    TabularText(
+                                        text = formatVolumeWithCommas(exTonnage),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RepsColors.TextMuted,
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+
+                            todaySetsForActive.forEachIndexed { idx, set ->
+                                LoggedSetRow(
+                                    setNumber = idx + 1,
+                                    set = set,
+                                    exerciseType = activeExercise.type,
+                                    onEdit = { onEditSet(set) },
+                                    onComment = { onCommentSet(set) },
+                                    onDelete = { onDeleteSet(set) },
+                                )
+                                if (idx < todaySetsForActive.lastIndex) {
+                                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pinned Prev / Next Exercise Bar — hides while soft keyboard is open to maximize visible sets
+        if (queueEntries.size > 1 && !imeVisible) {
+            val prevEntry = queueEntries.getOrNull(activeIndex - 1)?.first
+            val nextEntry = queueEntries.getOrNull(activeIndex + 1)?.first
+            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .background(RepsColors.Surface)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { prevEntry?.let { onSelectExercise(it.id) } },
+                    enabled = prevEntry != null,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (prevEntry != null) RepsColors.BorderStrong else RepsColors.Border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 38.dp),
+                ) {
+                    if (prevEntry != null) {
+                        Text(
+                            text = "← ",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextPrimary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = prevEntry.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    } else {
+                        Text(
+                            text = "Previous",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                TabularText(
+                    text = "${activeIndex + 1}/${queueEntries.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = RepsColors.TextMuted,
+                )
+
+                OutlinedButton(
+                    onClick = { nextEntry?.let { onSelectExercise(it.id) } },
+                    enabled = nextEntry != null,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (nextEntry != null) RepsColors.BorderStrong else RepsColors.Border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 38.dp),
+                ) {
+                    if (nextEntry != null) {
+                        Text(
+                            text = nextEntry.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Text(
+                            text = " →",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextPrimary,
+                            maxLines = 1,
+                        )
+                    } else {
+                        Text(
+                            text = "Next",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showHistorySheet) {
+        ExerciseHistoryModalSheet(
+            exercise = activeExercise,
+            allSetsForExercise = allSetsForActive,
+            excludeDate = dateKey,
+            onDismiss = { showHistorySheet = false },
+            onEditNotes = {
+                showHistorySheet = false
+                onOpenExerciseNotes(activeExercise)
+            },
+            onCopySetToInput = { copied ->
+                when (activeExercise.type) {
+                    ExerciseType.WEIGHT_REPS -> {
+                        copied.weightKg?.let { weightText = formatKgCompact(it) }
+                        copied.reps?.let { repsText = it.toString() }
+                    }
+                    ExerciseType.BODYWEIGHT_REPS -> {
+                        weightText = copied.weightKg?.takeIf { it > 0.0 }?.let(::formatKgCompact).orEmpty()
+                        copied.reps?.let { repsText = it.toString() }
+                    }
+                    ExerciseType.DISTANCE_TIME -> {
+                        distanceText = copied.distance?.takeIf { it > 0.0 }?.let(::formatDistanceCompact).orEmpty()
+                        copied.distanceUnit?.takeIf { it.isNotBlank() }?.let { distanceUnit = it }
+                        timeText = copied.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty()
+                    }
+                    ExerciseType.TIME -> {
+                        copied.durationSec?.let { timeText = FitNotesCsv.formatDurationCompact(it) }
+                    }
+                }
+                showHistorySheet = false
+            },
+            onOpenFullStats = {
+                showHistorySheet = false
+                onOpenExerciseStats(activeExercise.id)
+            },
+        )
+    }
+}
+
+@Composable
+private fun LoggedSetRow(
+    setNumber: Int,
+    set: WorkoutSetEntity,
+    exerciseType: ExerciseType,
+    onEdit: () -> Unit,
+    onComment: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuExpanded by remember(set.id) { mutableStateOf(false) }
+
+    val hasPr = set.isE1rmPr || set.isWeightPr || set.isRepPr
+    val hasComment = !set.comment.isNullOrBlank()
+
+    // Uniform min 48.dp height — clean in-gym set list (weight × reps, plain PR tag, note, actions)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onEdit)
+            .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            TabularText(
+                text = "$setNumber",
+                style = MaterialTheme.typography.bodyMedium,
+                color = RepsColors.TextMuted,
+                modifier = Modifier.widthIn(min = 20.dp),
+            )
+
+            val primaryLabel = when (exerciseType) {
+                ExerciseType.DISTANCE_TIME, ExerciseType.TIME -> {
+                    val d = set.distance?.let { "${formatDistanceCompact(it)} ${set.distanceUnit.orEmpty()}".trim() }
+                    val t = set.durationSec?.let(FitNotesCsv::formatDurationCompact)
+                    listOfNotNull(d, t).joinToString(" · ").ifEmpty { "Logged" }
+                }
+                ExerciseType.BODYWEIGHT_REPS -> {
+                    val w = set.weightKg ?: 0.0
+                    if (w > 0.0) "Bodyweight + ${formatKgCompact(w)} kg × ${set.reps ?: 0}"
+                    else "Bodyweight × ${set.reps ?: 0}"
+                }
+                ExerciseType.WEIGHT_REPS -> {
+                    val w = set.weightKg ?: 0.0
+                    if (w > 0.0) "${formatKgCompact(w)} kg × ${set.reps ?: 0}"
+                    else "Bodyweight × ${set.reps ?: 0}"
+                }
+            }
+
+            TabularText(
+                text = primaryLabel,
+                style = MaterialTheme.typography.titleMedium,
+                color = RepsColors.TextPrimary,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (hasPr) {
+                FlatPrTag(label = "PR")
+                Spacer(modifier = Modifier.width(2.dp))
+            }
+            IconButton(
+                onClick = onComment,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = RepsIcons.Chat,
+                    contentDescription = if (hasComment) "View or edit set note" else "Add set note",
+                    tint = if (hasComment) RepsColors.Accent else RepsColors.TextMuted.copy(alpha = 0.7f),
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Set actions",
+                        tint = RepsColors.TextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = RepsColors.SurfaceRaised,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Edit") },
+                        onClick = {
+                            menuExpanded = false
+                            onEdit()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (hasComment) "View / Edit Note" else "Add Note") },
+                        onClick = {
+                            menuExpanded = false
+                            onComment()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = RepsColors.Alert) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyDayState(
+    templates: List<TemplateWithExercises>,
+    onApplyTemplate: (TemplateWithExercises) -> Unit,
+    onEditTemplate: (TemplateWithExercises) -> Unit,
+    onOpenTemplates: () -> Unit,
+    onOpenAddExercise: () -> Unit,
+) {
+    val shortDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (templates.isNotEmpty()) {
+            FlatCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Templates",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RepsColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Manage",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RepsColors.Accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onOpenTemplates)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+
+                val quickTemplates = templates.take(5)
+                quickTemplates.forEachIndexed { idx, tpl ->
+                    val ordered = tpl.orderedItems
+                    val lastUsed = tpl.template.lastUsedDate?.let { raw ->
+                        runCatching { LocalDate.parse(raw).format(shortDateFmt) }.getOrDefault(raw)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onApplyTemplate(tpl) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = tpl.template.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = RepsColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val countText = if (ordered.size == 1) "1 exercise" else "${ordered.size} exercises"
+                                TabularText(
+                                    text = countText + (lastUsed?.let { " · Last used $it" } ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RepsColors.TextMuted,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 34.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(RepsColors.Canvas)
+                                        .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
+                                        .clickable { onEditTemplate(tpl) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Edit",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RepsColors.TextSecondary,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 34.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(RepsColors.AccentSubtle)
+                                        .border(1.dp, RepsColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                        .clickable { onApplyTemplate(tpl) }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Load",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = RepsColors.Accent,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (ordered.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ordered.take(4).forEach { item ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = item.exercise.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RepsColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        TabularText(
+                                            text = item.templateExercise.formatTargetScheme(item.exercise.type),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RepsColors.TextMuted,
+                                        )
+                                    }
+                                }
+                                if (ordered.size > 4) {
+                                    Text(
+                                        text = "+${ordered.size - 4} more",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RepsColors.TextMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (idx < quickTemplates.lastIndex) {
+                        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onOpenAddExercise,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = RepsColors.Accent, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Single Exercise", color = RepsColors.TextPrimary, fontWeight = FontWeight.Medium)
+            }
+        } else {
+            Spacer(modifier = Modifier.height(60.dp))
+            FlatCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(18.dp),
+            ) {
+                Text(
+                    text = "No sets logged",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = RepsColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Button(
+                    onClick = onOpenAddExercise,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RepsColors.Accent,
+                        contentColor = RepsColors.OnAccent,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text("Add Exercise", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenTemplates,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text("Create Template", color = RepsColors.TextPrimary)
+                }
+            }
+        }
+    }
+}
+
+private fun formatVolumeWithCommas(kg: Double): String {
+    val rounded = (kg * 10.0).roundToInt() / 10.0
+    val intFmt = NumberFormat.getIntegerInstance(Locale.US)
+    return if (abs(rounded - rounded.toLong()) < 0.05) {
+        "${intFmt.format(rounded.toLong())} kg"
+    } else {
+        val whole = rounded.toLong()
+        val tenths = ((abs(rounded - whole) * 10.0).roundToInt()) % 10
+        "${intFmt.format(whole)}.$tenths kg"
+    }
+}

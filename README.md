@@ -1,0 +1,71 @@
+# Reps
+
+Offline-first Android strength, body, and sleep tracker written in Kotlin + Jetpack Compose.
+
+> **Note:** This is a niche personal project built around my own gym workflow, FitNotes history, Google Sheets webhook, and phone (OnePlus 15R). I am not planning to generalize it, add accounts/cloud sync, or take feature requests—it is open-sourced purely as a reference or in case someone else's setup happens to match.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/log.png" alt="Log screen" width="18.5%" />
+  <img src="docs/screenshots/calendar.png" alt="Calendar screen" width="18.5%" />
+  <img src="docs/screenshots/stats.png" alt="Exercise stats screen" width="18.5%" />
+  <img src="docs/screenshots/body.png" alt="Body tracker screen" width="18.5%" />
+  <img src="docs/screenshots/sleep.png" alt="Sleep tracker screen" width="18.5%" />
+</p>
+
+## What it does
+
+- **Fast gym-floor logging (`Log`)** — Direct numeric Weight (kg) and Reps (or Distance + Time) entry, day templates with min–max rep ranges (`3 × 8–12`), append-or-replace template loading, in-place exercise swap/remove with undo, plate calculator, collapsed-by-default set notes, and Epley Est. 1RM / Max Weight / Rep PR detection. No rest timers, no swipe-to-delete, no stepper clutter.
+- **Training calendar (`Calendar`)** — Monthly grid with muscle-group bars, muscle filter strip, monthly summary metrics, and an expandable day preview that jumps directly into Log.
+- **Local analytics (`Stats`)** — Overview (weekly volume/sets/workouts/reps-per-set bars, 16-week consistency heatmap, cut-safe regression watch), muscle-group breakdown, filterable PR ledger, and per-exercise deep dive (Est. 1RM, Max Weight, Volume, Max Reps, Total Reps, actual 1–12RM table, lifetime summary, searchable history). All charts are custom Jetpack Compose `Canvas` with crosshair touch scrubbing and fullscreen expansion.
+- **Body & automatic sleep (`Body`)** — Daily weight (kg) and waist (cm) check-in with a 7-day moving average chart, plus a zero-battery sleep estimator using `UsageStatsManager` screen/alarm/unlock events paired with Health Connect step confirmation, 7-day initial backfill, and manual override protection.
+- **Lossless FitNotes migration & full CSV portability (`Settings -> Data & Backup`)** — Direct `.fitnotes` SQLite backup importer (workouts, notes, body measurements, routines) with deduplication, RFC-4180 FitNotes CSV import/export, separate CSV schemas for Templates, Exercises, Body/Sleep, and App Config, plus a single-file ZIP backup/restore and raw Room SQLite export.
+- **Health Connect & optional webhook sync (`Body -> Steps & Sync`)** — Periodic 4-hour WorkManager sync reading today and yesterday's Health Connect steps, optional toggleable Health Connect write-back (`ExerciseSessionRecord`, `WeightRecord`), and background JSON POSTs to a configurable HTTPS webhook (e.g., Google Apps Script).
+
+## Stack
+
+- **UI:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, custom `Canvas` charts, pure XML adaptive vector icon
+- **Storage:** Room SQLite (`minSdk 28`, `targetSdk 35`, `compileSdk 36`)
+- **Background & Health:** WorkManager, Android Health Connect (`connect-client`), `UsageStatsManager`, OkHttp
+- **Testing:** JUnit 4, Robolectric, MockWebServer, Roborazzi headless JVM screenshot tests (114 unit tests + 33 rendered screens including `1.25x` font-scale stress cases)
+- **Packaging:** R8 minified release APK (~4.3 MB)
+
+## Building locally
+
+Requires JDK 17 and an Android SDK with platform 36 installed (`sdk.dir` in `local.properties`).
+
+```bash
+# Run unit tests
+./gradlew testDebugUnitTest
+
+# Render Roborazzi screenshots to app/build/outputs/roborazzi/
+./gradlew recordRoborazziDebug
+
+# Build debug or minified release APK
+./gradlew assembleDebug
+./gradlew assembleRelease
+```
+
+> Note: `release` is signed with the debug keystore in `app/build.gradle.kts` so local R8-minified builds upgrade cleanly over debug installs without wiping Room data. Swap `signingConfig` if you distribute your own builds.
+
+## Optional Google Apps Script webhook
+
+The app works 100% offline with no webhook configured. If you want automatic sync to your own Google Sheet or HTTPS endpoint, you can either:
+
+1. Configure it inside the app under **Settings -> Sync Webhook**, or
+2. Bake defaults into your local build by adding these keys to the gitignored `local.properties`:
+   ```properties
+   REPS_WEBHOOK_URL=https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec
+   REPS_WEBHOOK_TOKEN=your-secret-token
+   ```
+
+The client sends `application/json` POSTs (and follows Apps Script's `302 -> GET` redirect):
+
+- **Steps:** `{"token":"...","date":"YYYY-MM-DD","steps":10432}`
+- **Workouts:** `{"token":"...","type":"workouts","csv":"<FitNotes 10-column CSV>"}`
+- **Body & Sleep:** `{"token":"...","type":"body","date":"YYYY-MM-DD","weight":76.2,"waist":82.2,"sleep":7.4}`
+
+## License
+
+[MIT](LICENSE)

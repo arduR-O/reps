@@ -1,0 +1,198 @@
+package com.cutstepssync
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+
+data class PersistedSyncState(
+    val lastSyncTimestampMs: Long?,
+    val lastSyncResponse: String,
+    val lastSyncSucceeded: Boolean?,
+    val lastTodayDate: String?,
+    val lastTodaySteps: Long?,
+    val lastYesterdayDate: String?,
+    val lastYesterdaySteps: Long?,
+    val lastWorkoutsSyncTimestampMs: Long?,
+    val lastWorkoutsSyncResponse: String,
+    val lastWorkoutsSyncSucceeded: Boolean?,
+    val lastBodySyncTimestampMs: Long?,
+    val lastBodySyncResponse: String,
+    val lastBodySyncSucceeded: Boolean?,
+    val healthConnectWriteBackEnabled: Boolean = false,
+    val sleepFallAsleepOffsetMinutes: Int = 10,
+    val sleepTargetHours: Double = 7.5,
+    val barbellWeightKg: Double = 20.0,
+    val webhookUrl: String = WebhookClient.DEFAULT_ENDPOINT_URL,
+    val webhookToken: String = WebhookClient.DEFAULT_TOKEN,
+)
+
+class SyncPreferences(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** Observe live preference & sync-status updates whenever foreground or background workers write. */
+    fun observe(): Flow<PersistedSyncState> = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            trySend(load())
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(load())
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    /** Load persisted sync statuses, cached step counts, and write-back preferences. */
+    fun load(): PersistedSyncState = PersistedSyncState(
+        lastSyncTimestampMs = prefs.optionalLong(KEY_LAST_SYNC_TS),
+        lastSyncResponse = prefs.getString(KEY_LAST_SYNC_RESPONSE, "") ?: "",
+        lastSyncSucceeded = prefs.optionalBoolean(KEY_LAST_SYNC_OK),
+        lastTodayDate = prefs.getString(KEY_TODAY_DATE, null),
+        lastTodaySteps = prefs.optionalLong(KEY_TODAY_STEPS),
+        lastYesterdayDate = prefs.getString(KEY_YESTERDAY_DATE, null),
+        lastYesterdaySteps = prefs.optionalLong(KEY_YESTERDAY_STEPS),
+        lastWorkoutsSyncTimestampMs = prefs.optionalLong(KEY_WORKOUTS_SYNC_TS),
+        lastWorkoutsSyncResponse = prefs.getString(KEY_WORKOUTS_SYNC_RESPONSE, "") ?: "",
+        lastWorkoutsSyncSucceeded = prefs.optionalBoolean(KEY_WORKOUTS_SYNC_OK),
+        lastBodySyncTimestampMs = prefs.optionalLong(KEY_BODY_SYNC_TS),
+        lastBodySyncResponse = prefs.getString(KEY_BODY_SYNC_RESPONSE, "") ?: "",
+        lastBodySyncSucceeded = prefs.optionalBoolean(KEY_BODY_SYNC_OK),
+        healthConnectWriteBackEnabled = prefs.getBoolean(KEY_HC_WRITE_BACK, false),
+        sleepFallAsleepOffsetMinutes = prefs.getInt(KEY_SLEEP_OFFSET_MIN, 10),
+        sleepTargetHours = prefs.getFloat(KEY_SLEEP_TARGET_HOURS, 7.5f).toDouble(),
+        barbellWeightKg = prefs.getFloat(KEY_BARBELL_WEIGHT_KG, 20.0f).toDouble(),
+        webhookUrl = prefs.getString(KEY_WEBHOOK_URL, null)
+            ?.takeIf { it.isNotBlank() } ?: WebhookClient.DEFAULT_ENDPOINT_URL,
+        webhookToken = prefs.getString(KEY_WEBHOOK_TOKEN, null)
+            ?.takeIf { it.isNotBlank() } ?: WebhookClient.DEFAULT_TOKEN,
+    )
+
+    /** Persist the latest step sync timestamp, HTTP response text, and optional step counts. */
+    fun saveSyncResult(
+        timestampMs: Long,
+        responseText: String,
+        succeeded: Boolean,
+        snapshot: DailyStepsSnapshot? = null,
+    ) {
+        prefs.edit().apply {
+            putLong(KEY_LAST_SYNC_TS, timestampMs)
+            putString(KEY_LAST_SYNC_RESPONSE, responseText)
+            putBoolean(KEY_LAST_SYNC_OK, succeeded)
+            if (snapshot != null) {
+                putString(KEY_TODAY_DATE, snapshot.todayDate.toString())
+                putLong(KEY_TODAY_STEPS, snapshot.todaySteps)
+                putString(KEY_YESTERDAY_DATE, snapshot.yesterdayDate.toString())
+                putLong(KEY_YESTERDAY_STEPS, snapshot.yesterdaySteps)
+            }
+            apply()
+        }
+    }
+
+    /** Cache freshly read step counts without modifying last sync metadata. */
+    fun saveStepCounts(snapshot: DailyStepsSnapshot) {
+        prefs.edit()
+            .putString(KEY_TODAY_DATE, snapshot.todayDate.toString())
+            .putLong(KEY_TODAY_STEPS, snapshot.todaySteps)
+            .putString(KEY_YESTERDAY_DATE, snapshot.yesterdayDate.toString())
+            .putLong(KEY_YESTERDAY_STEPS, snapshot.yesterdaySteps)
+            .apply()
+    }
+
+    /** Persist the latest workouts CSV webhook sync result. */
+    fun saveWorkoutsSyncResult(timestampMs: Long, responseText: String, succeeded: Boolean) {
+        prefs.edit()
+            .putLong(KEY_WORKOUTS_SYNC_TS, timestampMs)
+            .putString(KEY_WORKOUTS_SYNC_RESPONSE, responseText)
+            .putBoolean(KEY_WORKOUTS_SYNC_OK, succeeded)
+            .apply()
+    }
+
+    /** Persist the latest body metrics webhook sync result. */
+    fun saveBodySyncResult(timestampMs: Long, responseText: String, succeeded: Boolean) {
+        prefs.edit()
+            .putLong(KEY_BODY_SYNC_TS, timestampMs)
+            .putString(KEY_BODY_SYNC_RESPONSE, responseText)
+            .putBoolean(KEY_BODY_SYNC_OK, succeeded)
+            .apply()
+    }
+
+    /** Toggle optional Health Connect write-back for workouts and weight. */
+    fun setHealthConnectWriteBackEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HC_WRITE_BACK, enabled).apply()
+    }
+
+    /** Persist configurable fall-asleep offset in minutes (0, 10, 15, or 20). */
+    fun setSleepFallAsleepOffsetMinutes(minutes: Int) {
+        prefs.edit().putInt(KEY_SLEEP_OFFSET_MIN, minutes.coerceIn(0, 60)).apply()
+    }
+
+    /** Persist nightly sleep duration target in hours (default 7.5h). */
+    fun setSleepTargetHours(hours: Double) {
+        if (!hours.isFinite()) return
+        prefs.edit().putFloat(KEY_SLEEP_TARGET_HOURS, hours.coerceIn(4.0, 12.0).toFloat()).apply()
+    }
+
+    /** Persist barbell weight in kg for plate calculator (default 20.0 kg). */
+    fun setBarbellWeightKg(kg: Double) {
+        if (!kg.isFinite()) return
+        prefs.edit().putFloat(KEY_BARBELL_WEIGHT_KG, kg.coerceIn(5.0, 50.0).toFloat()).apply()
+    }
+
+    /** Persist custom Apps Script webhook URL and token (falls back to defaults when blank). */
+    fun setWebhookConfig(url: String?, token: String?) {
+        prefs.edit().apply {
+            val cleanUrl = url?.trim().orEmpty()
+            if (cleanUrl.isEmpty()) remove(KEY_WEBHOOK_URL) else putString(KEY_WEBHOOK_URL, cleanUrl)
+            val cleanToken = token?.trim().orEmpty()
+            if (cleanToken.isEmpty()) remove(KEY_WEBHOOK_TOKEN) else putString(KEY_WEBHOOK_TOKEN, cleanToken)
+            apply()
+        }
+    }
+
+    /** Persist only the Apps Script webhook URL without altering the token. */
+    fun setWebhookUrl(url: String?) {
+        val cleanUrl = url?.trim().orEmpty()
+        prefs.edit().apply {
+            if (cleanUrl.isEmpty()) remove(KEY_WEBHOOK_URL) else putString(KEY_WEBHOOK_URL, cleanUrl)
+            apply()
+        }
+    }
+
+    /** Persist only the Apps Script webhook token without altering the URL. */
+    fun setWebhookToken(token: String?) {
+        val cleanToken = token?.trim().orEmpty()
+        prefs.edit().apply {
+            if (cleanToken.isEmpty()) remove(KEY_WEBHOOK_TOKEN) else putString(KEY_WEBHOOK_TOKEN, cleanToken)
+            apply()
+        }
+    }
+
+    private fun SharedPreferences.optionalLong(key: String): Long? =
+        if (contains(key)) getLong(key, 0L) else null
+
+    private fun SharedPreferences.optionalBoolean(key: String): Boolean? =
+        if (contains(key)) getBoolean(key, false) else null
+
+    companion object {
+        private const val PREFS_NAME = "cut_steps_sync_prefs"
+        private const val KEY_LAST_SYNC_TS = "last_sync_timestamp_ms"
+        private const val KEY_LAST_SYNC_RESPONSE = "last_sync_response"
+        private const val KEY_LAST_SYNC_OK = "last_sync_succeeded"
+        private const val KEY_TODAY_DATE = "last_today_date"
+        private const val KEY_TODAY_STEPS = "last_today_steps"
+        private const val KEY_YESTERDAY_DATE = "last_yesterday_date"
+        private const val KEY_YESTERDAY_STEPS = "last_yesterday_steps"
+        private const val KEY_WORKOUTS_SYNC_TS = "last_workouts_sync_timestamp_ms"
+        private const val KEY_WORKOUTS_SYNC_RESPONSE = "last_workouts_sync_response"
+        private const val KEY_WORKOUTS_SYNC_OK = "last_workouts_sync_succeeded"
+        private const val KEY_BODY_SYNC_TS = "last_body_sync_timestamp_ms"
+        private const val KEY_BODY_SYNC_RESPONSE = "last_body_sync_response"
+        private const val KEY_BODY_SYNC_OK = "last_body_sync_succeeded"
+        private const val KEY_HC_WRITE_BACK = "hc_write_back_enabled"
+        private const val KEY_SLEEP_OFFSET_MIN = "sleep_fall_asleep_offset_min"
+        private const val KEY_SLEEP_TARGET_HOURS = "sleep_target_hours"
+        private const val KEY_BARBELL_WEIGHT_KG = "barbell_weight_kg"
+        private const val KEY_WEBHOOK_URL = "webhook_url"
+        private const val KEY_WEBHOOK_TOKEN = "webhook_token"
+    }
+}

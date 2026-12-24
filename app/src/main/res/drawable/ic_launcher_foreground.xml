@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist geometric "R" monogram built from heavy machined plate geometry -->
+    <!-- Vertical stem -->
+    <path
+        android:fillColor="#ECEFF4"
+        android:pathData="M34,30h9v48h-9z" />
+    <!-- Top bowl block (clean square outer geometry with inner cutout) -->
+    <path
+        android:fillColor="#ECEFF4"
+        android:pathData="M43,30h21c6.63,0 12,5.37 12,12v4c0,6.63 -5.37,12 -12,12H43v-9h20c2.21,0 4,-1.79 4,-4v-2c0,-2.21 -1.79,-4 -4,-4H43V30z" />
+    <!-- Diagonal kick leg -->
+    <path
+        android:fillColor="#ECEFF4"
+        android:pathData="M53,56h10l13,22h-10.5L53,56z" />
+    <!-- Subtle warm amber machined plate collar accent -->
+    <path
+        android:fillColor="#F5B041"
+        android:pathData="M34,30h9v6h-9z" />
+</vector>
