@@ -211,8 +211,9 @@ internal fun computeNiceAxisTicks(
     var (minY, maxY) = boundsFor(step)
     var intervals = ((maxY - minY) / step).roundToInt().coerceAtLeast(2)
     val maxIntervals = if (targetIntervals >= 6) 6 else 5
-    // Avoid sparse 2-interval axes (e.g. 0/5/10) when stepping down one rung stays within maxIntervals
-    if (!isFlat && intervals < 3 && targetIntervals >= 4) {
+    // Avoid excessive empty headroom (e.g. peak 84.8 snapping up to 90 on 5-kg steps) when one rung finer fits cleanly
+    val headroomFraction = if (maxY > minY) (maxY - orderedMax) / (maxY - minY) else 0.0
+    if (!isFlat && (intervals < 3 || headroomFraction > 0.28) && targetIntervals >= 4) {
         val candidate = roundTick(prevNiceStep(step))
         if (candidate >= minStep - 1e-9 && candidate > 0.0) {
             val (cMin, cMax) = boundsFor(candidate)

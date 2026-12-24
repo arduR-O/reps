@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -177,25 +178,34 @@ fun SleepTrackerScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (!hasUsageAccess) {
-                FlatCard {
-                    Text(
-                        text = "Automatic Sleep Detection",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = RepsColors.TextPrimary,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = onEnableUsageAccess,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RepsColors.Accent,
-                            contentColor = RepsColors.OnAccent,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
+                FlatCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Enable Auto-Sleep", fontWeight = FontWeight.SemiBold)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Automatic Sleep Detection",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = RepsColors.TextPrimary,
+                            )
+                            Text(
+                                text = "Infers overnight sleep from screen-off & morning steps.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RepsColors.TextMuted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = onEnableUsageAccess,
+                            shape = RoundedCornerShape(8.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, RepsColors.Accent.copy(alpha = 0.75f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 38.dp),
+                        ) {
+                            Text("Enable", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -627,11 +637,16 @@ private fun SleepKpiCell(
     value: String,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = RepsColors.TextMuted)
         TabularText(
             text = value,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.displaySmall.copy(
+                fontSize = 22.sp,
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+            ),
             color = RepsColors.TextPrimary,
         )
     }
@@ -807,31 +822,43 @@ private fun SleepEditDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = canSave,
-                onClick = {
-                    val finalHours = ((resolvedHours!! * 10.0).roundToInt() / 10.0)
-                    val timesConsistent = parsedBed != null &&
-                        parsedWake != null &&
-                        !bedWakeEqual &&
-                        derivedFromTimes != null &&
-                        abs(finalHours - derivedFromTimes) <= 0.15
-                    val saveBed = if (timesConsistent) parsedBed else null
-                    val saveWake = if (timesConsistent) parsedWake else null
-                    onSave(selectedDate, finalHours, saveBed, saveWake)
-                },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Save", color = if (canSave) RepsColors.Accent else RepsColors.TextMuted)
-            }
-        },
-        dismissButton = {
-            Row {
                 if (hasExistingSleep) {
                     TextButton(onClick = { onDelete(selectedDate, false) }) {
-                        Text("Delete", color = RepsColors.Alert)
+                        Text("Delete", color = RepsColors.Alert, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = RepsColors.TextSecondary)
+                    }
+                    TextButton(
+                        enabled = canSave,
+                        onClick = {
+                            val finalHours = ((resolvedHours!! * 10.0).roundToInt() / 10.0)
+                            val timesConsistent = parsedBed != null &&
+                                parsedWake != null &&
+                                !bedWakeEqual &&
+                                derivedFromTimes != null &&
+                                abs(finalHours - derivedFromTimes) <= 0.15
+                            val saveBed = if (timesConsistent) parsedBed else null
+                            val saveWake = if (timesConsistent) parsedWake else null
+                            onSave(selectedDate, finalHours, saveBed, saveWake)
+                        },
+                    ) {
+                        Text(
+                            text = "Save",
+                            color = if (canSave) RepsColors.Accent else RepsColors.TextMuted,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
             }
         },
     )

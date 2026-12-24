@@ -174,18 +174,25 @@ fun LogScreen(
     onUpdateSet: (WorkoutSetEntity) -> Unit,
     onDeleteSetWithUndo: (WorkoutSetEntity) -> Unit,
     onOpenExerciseStats: (Long) -> Unit,
+    onOpenSyncSettings: (() -> Unit)? = null,
     onFinishWorkout: (LocalDate, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val pagerAnchorEpochDay = rememberSaveable { today.toEpochDay() }
     val pagerAnchorDate = remember(pagerAnchorEpochDay) { LocalDate.ofEpochDay(pagerAnchorEpochDay) }
-    val initialPage = remember(pagerAnchorDate, selectedDate) {
+    val maxForwardDays = maxOf(
+        0,
+        ChronoUnit.DAYS.between(pagerAnchorDate, today).toInt(),
+        ChronoUnit.DAYS.between(pagerAnchorDate, selectedDate).toInt(),
+    )
+    val maxPageIndex = (DAY_PAGER_CENTER + maxForwardDays).coerceAtMost(DAY_PAGER_CENTER * 2)
+    val initialPage = remember(pagerAnchorDate, selectedDate, maxPageIndex) {
         (DAY_PAGER_CENTER + ChronoUnit.DAYS.between(pagerAnchorDate, selectedDate).toInt())
-            .coerceIn(0, DAY_PAGER_CENTER * 2)
+            .coerceIn(0, maxPageIndex)
     }
     val pagerState = rememberPagerState(
         initialPage = initialPage,
-        pageCount = { DAY_PAGER_CENTER * 2 + 1 },
+        pageCount = { maxPageIndex + 1 },
     )
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
@@ -231,6 +238,7 @@ fun LogScreen(
     var pendingTemplateLoad by remember { mutableStateOf<Pair<LocalDate, TemplateWithExercises>?>(null) }
     var editingTemplate by remember { mutableStateOf<TemplateWithExercises?>(null) }
     var showTemplateBuilder by remember { mutableStateOf(false) }
+    var returnToTemplatesAfterEdit by remember { mutableStateOf(false) }
     var showSaveTodayTemplateDialog by remember { mutableStateOf(false) }
     var showExerciseSearchSheet by remember { mutableStateOf(false) }
     var replacingExercise by remember { mutableStateOf<Pair<LocalDate, ExerciseEntity>?>(null) }
@@ -337,20 +345,22 @@ fun LogScreen(
                         .padding(horizontal = 3.dp, vertical = 6.dp),
                 )
 
+                val canGoNextDay = selectedDate.isBefore(today)
                 IconButton(
                     onClick = {
                         scope.launch {
                             pagerState.animateScrollToPage(
-                                (pagerState.currentPage + 1).coerceAtMost(DAY_PAGER_CENTER * 2),
+                                (pagerState.currentPage + 1).coerceAtMost(maxPageIndex),
                             )
                         }
                     },
+                    enabled = canGoNextDay,
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = "Next day",
-                        tint = RepsColors.TextSecondary,
+                        tint = if (canGoNextDay) RepsColors.TextSecondary else RepsColors.BorderStrong,
                     )
                 }
 
@@ -507,11 +517,13 @@ fun LogScreen(
             },
             onCreateNew = {
                 editingTemplate = null
+                returnToTemplatesAfterEdit = true
                 showTemplatesSheet = false
                 showTemplateBuilder = true
             },
             onEditTemplate = { tpl ->
                 editingTemplate = tpl
+                returnToTemplatesAfterEdit = true
                 showTemplatesSheet = false
                 showTemplateBuilder = true
             },
@@ -558,11 +570,21 @@ fun LogScreen(
             exercises = exercises,
             allSets = allSets,
             existingTemplateNames = templates.map { it.template.name },
-            onDismiss = { showTemplateBuilder = false },
+            onDismiss = {
+                showTemplateBuilder = false
+                if (returnToTemplatesAfterEdit) {
+                    returnToTemplatesAfterEdit = false
+                    showTemplatesSheet = true
+                }
+            },
             onCreateExercise = onCreateExerciseOnly,
             onSave = { id, name, hex, items ->
                 onSaveTemplate(id, name, hex, items)
                 showTemplateBuilder = false
+                if (returnToTemplatesAfterEdit) {
+                    returnToTemplatesAfterEdit = false
+                    showTemplatesSheet = true
+                }
             },
         )
     }
@@ -760,11 +782,13 @@ fun LogScreen(
         }
         SessionRecapModalSheet(
             date = selectedDate,
+            today = today,
             summary = summary,
             hcWriteBackEnabled = hcWriteBackEnabled,
             hasWriteExercisePermission = hasWriteExercisePermission,
             isSyncing = isSyncingWorkouts,
             onDismiss = { showFinishSheet = false },
+            onOpenSyncSettings = onOpenSyncSettings,
             onConfirmFinish = { writeToHc ->
                 onFinishWorkout(selectedDate, writeToHc)
                 showFinishSheet = false
@@ -951,13 +975,24 @@ private fun DayWorkoutPage(
     val todaySetsForActive = remember(daySets, activeExercise.id) {
         daySets.filter { it.exercise.id == activeExercise.id }.map { it.set }
     }
-    val priorLastSet = remember(allSetsForActive, dateKey) {
-        allSetsForActive.lastOrNull { it.date < dateKey }
+    val priorSeedSet = remember(allSetsForActive, dateKey, activeExercise.type) {
+        val lastPriorDate = allSetsForActive.lastOrNull { it.date < dateKey }?.date ?: return@remember null
+        val priorSessionSets = allSetsForActive.filter { it.date == lastPriorDate }
+        // Prefill from last session's top working set (matching the "Last 20 kg × 9" cue), not a fatigued drop set.
+        when (activeExercise.type) {
+            ExerciseType.WEIGHT_REPS -> priorSessionSets.maxByOrNull { s ->
+                val w = s.weightKg ?: 0.0
+                val r = s.reps ?: 0
+                if (w > 0.0 && r > 0) WorkoutAnalytics.estimate1Rm(w, r) else 0.0
+            } ?: priorSessionSets.firstOrNull()
+            ExerciseType.BODYWEIGHT_REPS -> priorSessionSets.maxByOrNull { it.reps ?: 0 } ?: priorSessionSets.firstOrNull()
+            ExerciseType.DISTANCE_TIME, ExerciseType.TIME -> priorSessionSets.firstOrNull()
+        }
     }
     val priorTopLabel = remember(activeExercise, allSetsForActive, dateKey) {
         WorkoutAnalytics.buildPriorTopSetLabel(activeExercise, allSetsForActive, dateKey)
     }
-    val seedSet = todaySetsForActive.lastOrNull() ?: priorLastSet
+    val seedSet = todaySetsForActive.lastOrNull() ?: priorSeedSet
 
     var hasUserEditedInputs by remember(activeExercise.id, dateKey, activeExercise.type) { mutableStateOf(false) }
     var weightText by rememberSaveable(activeExercise.id, dateKey, activeExercise.type) {
@@ -1056,7 +1091,7 @@ private fun DayWorkoutPage(
     fun submitSet() {
         if (!canSave) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        focusManager.clearFocus(force = false)
+        focusManager.clearFocus(force = true)
         keyboardController?.hide()
         hasUserEditedInputs = false
         val onSaved: (Boolean) -> Unit = { isPr ->
@@ -1259,10 +1294,15 @@ private fun DayWorkoutPage(
                         }
                         if (activeExercise.notes.isNotBlank()) {
                             Text(
-                                text = "· Cue",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "Cue",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = RepsColors.Accent,
                                 maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(RepsColors.AccentSubtle)
+                                    .border(1.dp, RepsColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
                             )
                         }
                     }
@@ -1418,6 +1458,7 @@ private fun DayWorkoutPage(
                                 imeAction = ImeAction.Next,
                             ),
                             keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
+                            onEnterPressed = { secondFieldFocus.requestFocus() },
                             modifier = Modifier.weight(0.39f),
                         )
                         LabeledNumericBox(
@@ -1434,6 +1475,7 @@ private fun DayWorkoutPage(
                                 imeAction = ImeAction.Done,
                             ),
                             keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            onEnterPressed = { submitSet() },
                             focusRequester = secondFieldFocus,
                             modifier = Modifier.weight(0.28f),
                         )
@@ -1454,6 +1496,7 @@ private fun DayWorkoutPage(
                                 imeAction = ImeAction.Next,
                             ),
                             keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
+                            onEnterPressed = { secondFieldFocus.requestFocus() },
                             modifier = Modifier.weight(0.39f),
                         )
                         LabeledNumericBox(
@@ -1470,6 +1513,7 @@ private fun DayWorkoutPage(
                                 imeAction = ImeAction.Done,
                             ),
                             keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                            onEnterPressed = { submitSet() },
                             focusRequester = secondFieldFocus,
                             modifier = Modifier.weight(0.28f),
                         )
@@ -1635,20 +1679,8 @@ private fun DayWorkoutPage(
                             Text(
                                 text = "No sets logged yet",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = RepsColors.TextSecondary,
+                                color = RepsColors.TextMuted,
                             )
-                            val targetScheme = activeSlot.formatTargetScheme(activeExercise.type)
-                            if (targetScheme != null || priorTopLabel != null) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                TabularText(
-                                    text = listOfNotNull(
-                                        targetScheme?.let { "Target $it" },
-                                        priorTopLabel,
-                                    ).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = RepsColors.TextMuted,
-                                )
-                            }
                         }
                     }
                 } else {
@@ -2028,19 +2060,27 @@ private fun LoggedSetRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (hasPr) {
-                FlatPrTag(label = "PR")
+                val isCardioOrTimed = exerciseType == ExerciseType.DISTANCE_TIME || exerciseType == ExerciseType.TIME
+                val prTag = when {
+                    set.isE1rmPr -> "1RM PR"
+                    set.isWeightPr -> if (isCardioOrTimed) "Dist PR" else "Weight PR"
+                    else -> if (isCardioOrTimed) "Time PR" else "Rep PR"
+                }
+                FlatPrTag(label = prTag)
                 Spacer(modifier = Modifier.width(2.dp))
             }
-            IconButton(
-                onClick = onComment,
-                modifier = Modifier.size(44.dp),
-            ) {
-                Icon(
-                    imageVector = RepsIcons.Chat,
-                    contentDescription = if (hasComment) "View or edit set note" else "Add set note",
-                    tint = if (hasComment) RepsColors.Accent else RepsColors.TextMuted.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp),
-                )
+            if (hasComment) {
+                IconButton(
+                    onClick = onComment,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = RepsIcons.Chat,
+                        contentDescription = "View or edit set note",
+                        tint = RepsColors.Accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             Box {
                 IconButton(
@@ -2207,17 +2247,16 @@ private fun EmptyDayState(
                                 Box(
                                     modifier = Modifier
                                         .heightIn(min = 40.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(RepsColors.AccentSubtle)
-                                        .border(1.dp, RepsColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(RepsColors.Accent)
                                         .clickable { onApplyTemplate(tpl) }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = "Load",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = RepsColors.Accent,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = RepsColors.OnAccent,
                                     )
                                 }
                             }

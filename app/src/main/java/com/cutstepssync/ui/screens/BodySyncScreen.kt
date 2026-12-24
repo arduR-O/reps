@@ -45,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cutstepssync.HealthConnectStatus
@@ -379,6 +381,112 @@ fun BodySyncScreen(
             }
         }
 
+        // Above-the-fold quick-access strip for Sleep & Steps/Sync so they are never buried below 20+ body rows
+        val lastSleep = remember(bodyMetrics, todayKey) {
+            bodyMetrics.firstOrNull { it.date == todayKey && it.sleepHours != null }
+                ?: bodyMetrics.lastOrNull { it.sleepHours != null }
+        }
+        val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+        val webhookConfigured = persistedSyncState?.webhookUrl?.isNotBlank() == true
+        val anySyncError = webhookConfigured && (
+            persistedSyncState?.lastSyncSucceeded == false ||
+                persistedSyncState?.lastWorkoutsSyncSucceeded == false ||
+                persistedSyncState?.lastBodySyncSucceeded == false
+            )
+        val needsHcSetup = hcStatus?.availability == SdkAvailability.UPDATE_REQUIRED ||
+            (hcStatus?.availability == SdkAvailability.AVAILABLE && !hcStatus.allRequiredPermissionsGranted)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FlatCard(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenSleepTracker),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Sleep", style = MaterialTheme.typography.labelMedium, color = RepsColors.TextMuted)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open Sleep Tracker",
+                        tint = RepsColors.TextMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                TabularText(
+                    text = lastSleep?.sleepHours?.let { String.format(Locale.US, "%.1f h", it) } ?: "—",
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                    color = RepsColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                TabularText(
+                    text = if (lastSleep != null) {
+                        val win = formatSleepWindow(lastSleep.sleepStartMinutes, lastSleep.sleepEndMinutes)
+                        if (win != "—") win else if (lastSleep.sleepSource == "AUTO") "Auto" else "Manual"
+                    } else if (!hasUsageAccess) {
+                        "Set up Auto-Sleep"
+                    } else {
+                        "Tap to log"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RepsColors.TextSecondary,
+                )
+            }
+
+            FlatCard(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenSyncHub),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Steps & Sync", style = MaterialTheme.typography.labelMedium, color = RepsColors.TextMuted)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open Steps and Sync",
+                        tint = RepsColors.TextMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                TabularText(
+                    text = todaySteps?.let { numFmt.format(it) } ?: "—",
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                    color = RepsColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                val syncSub = when {
+                    anySyncError -> "Sync error"
+                    needsHcSetup -> "Setup needed"
+                    !webhookConfigured -> "Local only"
+                    persistedSyncState?.lastSyncSucceeded == true -> "Steps today · Synced"
+                    else -> "Steps today"
+                }
+                Text(
+                    text = syncSub,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        anySyncError -> RepsColors.Alert
+                        needsHcSetup -> RepsColors.Accent
+                        else -> RepsColors.TextSecondary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
         // Hero 272.dp Borderless Body Trend Chart (unit once in header, compact unitless Y-axis, tighter chrome)
         val lineColor = if (showWaistChart) RepsColors.Gain else RepsColors.ChartBlue
         val valueFmt: (Double) -> String = { v -> String.format(Locale.US, "%.1f %s", v, unit) }
@@ -421,20 +529,57 @@ fun BodySyncScreen(
             Spacer(modifier = Modifier.height(8.dp))
             val isMultiPoint = chartPoints.size >= 2
             val showDailyLegend = chartPoints.size in 2..90
-            CleanLineChart(
-                points = chartPoints,
-                lineColor = lineColor,
-                valueFormatter = valueFmt,
-                axisFormatter = null,
-                minAxisStep = 0.1,
-                chartHeight = 272.dp,
-                headlineTag = if (isMultiPoint) "7-day avg" else null,
-                deltaLabel = deltaText,
-                primaryLegendLabel = if (isMultiPoint) "7-day average" else null,
-                secondaryLegendLabel = if (showDailyLegend) "Daily reading" else null,
-                emptyMessage = emptyChartMsg,
-                onExpand = if (isMultiPoint) ({ showFullscreenChart = true }) else null,
-            )
+            if (chartPoints.size == 1) {
+                val single = chartPoints.first()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Baseline recorded",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RepsColors.TextMuted,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TabularText(
+                            text = valueFmt(single.value),
+                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold),
+                            color = RepsColors.TextPrimary,
+                        )
+                        TabularText(
+                            text = single.xLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RepsColors.TextSecondary,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    Text(
+                        text = "Log one more entry to plot your 7-day trend.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RepsColors.TextMuted,
+                    )
+                }
+            } else {
+                CleanLineChart(
+                    points = chartPoints,
+                    lineColor = lineColor,
+                    valueFormatter = valueFmt,
+                    axisFormatter = null,
+                    minAxisStep = 0.1,
+                    chartHeight = 272.dp,
+                    headlineTag = if (isMultiPoint) "7-day avg" else null,
+                    deltaLabel = deltaText,
+                    primaryLegendLabel = if (isMultiPoint) "7-day average" else null,
+                    secondaryLegendLabel = if (showDailyLegend) "Daily reading" else null,
+                    emptyMessage = emptyChartMsg,
+                    onExpand = if (isMultiPoint) ({ showFullscreenChart = true }) else null,
+                )
+            }
         }
 
         // Body History / Past-Date Editing Log (matches Sleep's Nightly Log ergonomics)
@@ -511,7 +656,7 @@ fun BodySyncScreen(
                         ) {
                             rec.weightKg?.let { w ->
                                 TabularText(
-                                    text = "${formatKgCompact(w)} kg",
+                                    text = String.format(Locale.US, "%.1f kg", w),
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = RepsColors.TextPrimary,
                                 )
@@ -554,108 +699,6 @@ fun BodySyncScreen(
                         )
                     }
                 }
-            }
-        }
-
-        // Calm progressive-disclosure drill-down links: Sleep & Steps/Sync live in dedicated sub-screens
-        val lastSleep = remember(bodyMetrics, todayKey) {
-            bodyMetrics.firstOrNull { it.date == todayKey && it.sleepHours != null }
-                ?: bodyMetrics.lastOrNull { it.sleepHours != null }
-        }
-        val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
-        val webhookConfigured = persistedSyncState?.webhookUrl?.isNotBlank() == true
-        val anySyncError = webhookConfigured && (
-            persistedSyncState?.lastSyncSucceeded == false ||
-                persistedSyncState?.lastWorkoutsSyncSucceeded == false ||
-                persistedSyncState?.lastBodySyncSucceeded == false
-            )
-        val needsHcSetup = hcStatus?.availability == SdkAvailability.UPDATE_REQUIRED ||
-            (hcStatus?.availability == SdkAvailability.AVAILABLE && !hcStatus.allRequiredPermissionsGranted)
-
-        FlatCard(contentPadding = PaddingValues(0.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenSleepTracker)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("Sleep", style = MaterialTheme.typography.titleMedium, color = RepsColors.TextPrimary)
-                        if (lastSleep != null) {
-                            SleepSourceTag(source = lastSleep.sleepSource)
-                        }
-                    }
-                    TabularText(
-                        text = if (lastSleep != null) {
-                            val hrs = String.format(Locale.US, "%.1f h", lastSleep.sleepHours ?: 0.0)
-                            val win = formatSleepWindow(lastSleep.sleepStartMinutes, lastSleep.sleepEndMinutes)
-                            val dLabel = runCatching { LocalDate.parse(lastSleep.date).format(dateFmt) }.getOrDefault(lastSleep.date)
-                            if (win != "—") "$hrs · $win · $dLabel" else "$hrs · $dLabel"
-                        } else if (!hasUsageAccess) {
-                            "Enable Auto-Sleep or log manually"
-                        } else {
-                            "No sleep recorded yet"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RepsColors.TextSecondary,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "Open Sleep Tracker",
-                    tint = RepsColors.TextSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-
-            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenSyncHub)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("Steps & Sync", style = MaterialTheme.typography.titleMedium, color = RepsColors.TextPrimary)
-                        when {
-                            anySyncError -> Text("Sync error", style = MaterialTheme.typography.labelSmall, color = RepsColors.Alert)
-                            needsHcSetup -> Text("Setup needed", style = MaterialTheme.typography.labelSmall, color = RepsColors.Accent)
-                            !webhookConfigured -> Text("Local only", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
-                            persistedSyncState?.lastSyncSucceeded == true -> Text("Synced", style = MaterialTheme.typography.labelSmall, color = RepsColors.Gain)
-                        }
-                    }
-                    TabularText(
-                        text = todaySteps?.let { "${numFmt.format(it)} steps today · Google Sheets & Health Connect" }
-                            ?: "Steps, Google Sheets & Health Connect",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RepsColors.TextSecondary,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "Open Steps and Sync",
-                    tint = RepsColors.TextSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
             }
         }
     }
@@ -942,21 +985,33 @@ private fun BodyEntryEditDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = canSave,
-                onClick = { onSave(selectedDate, parsedWeight, parsedWaist) },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Save", color = if (canSave) RepsColors.Accent else RepsColors.TextMuted)
-            }
-        },
-        dismissButton = {
-            Row {
                 if (hasExistingBody) {
                     TextButton(onClick = { onDelete(selectedDate) }) {
-                        Text("Delete", color = RepsColors.Alert)
+                        Text("Delete", color = RepsColors.Alert, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = RepsColors.TextSecondary)
+                    }
+                    TextButton(
+                        enabled = canSave,
+                        onClick = { onSave(selectedDate, parsedWeight, parsedWaist) },
+                    ) {
+                        Text(
+                            text = "Save",
+                            color = if (canSave) RepsColors.Accent else RepsColors.TextMuted,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
             }
         },
     )
@@ -1038,22 +1093,22 @@ fun SyncHubScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Today ($todayStepLabel)", style = MaterialTheme.typography.bodySmall, color = RepsColors.TextMuted)
                         TabularText(
-                            text = todaySteps?.let { "${numFmt.format(it)} steps" } ?: "—",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            text = todaySteps?.let { numFmt.format(it) } ?: "—",
+                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
                             color = RepsColors.TextPrimary,
                         )
                     }
-                    Column(horizontalAlignment = Alignment.End) {
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Yesterday ($yesterdayStepLabel)", style = MaterialTheme.typography.bodySmall, color = RepsColors.TextMuted)
                         TabularText(
-                            text = yesterdaySteps?.let { "${numFmt.format(it)} steps" } ?: "—",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            text = yesterdaySteps?.let { numFmt.format(it) } ?: "—",
+                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
                             color = RepsColors.TextPrimary,
                         )
                     }
@@ -1086,10 +1141,11 @@ fun SyncHubScreen(
                         Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                             OutlinedButton(
                                 onClick = onGrantStepPermissions,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, RepsColors.Accent.copy(alpha = 0.75f)),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Grant Health Connect Permissions", color = RepsColors.Accent)
+                                Text("Grant Health Connect Permissions", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -1097,10 +1153,15 @@ fun SyncHubScreen(
                 }
 
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                val canSyncSteps = !isSyncingSteps && hcStatus?.availability == SdkAvailability.AVAILABLE && hcStatus.hasReadSteps
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     OutlinedButton(
                         onClick = onSyncStepsNow,
-                        enabled = !isSyncingSteps && hcStatus?.availability == SdkAvailability.AVAILABLE && hcStatus.hasReadSteps,
+                        enabled = canSyncSteps,
+                        border = androidx.compose.foundation.BorderStroke(
+                            width = 1.dp,
+                            color = if (canSyncSteps) RepsColors.BorderStrong else RepsColors.Border,
+                        ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1108,7 +1169,7 @@ fun SyncHubScreen(
                     ) {
                         Text(
                             text = if (isSyncingSteps) "Syncing Steps..." else "Sync Steps Now",
-                            color = RepsColors.TextPrimary,
+                            color = if (canSyncSteps) RepsColors.TextPrimary else RepsColors.TextMuted,
                             fontWeight = FontWeight.Medium,
                         )
                     }
@@ -1140,6 +1201,16 @@ fun SyncHubScreen(
                         checked = writeBackEffective,
                         enabled = hcStatus?.availability == SdkAvailability.AVAILABLE,
                         onCheckedChange = onToggleWriteBack,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = RepsColors.OnAccent,
+                            checkedTrackColor = RepsColors.Accent,
+                            uncheckedThumbColor = RepsColors.TextSecondary,
+                            uncheckedTrackColor = RepsColors.InputSurface,
+                            uncheckedBorderColor = RepsColors.BorderStrong,
+                            disabledUncheckedThumbColor = RepsColors.TextMuted,
+                            disabledUncheckedTrackColor = RepsColors.Surface,
+                            disabledUncheckedBorderColor = RepsColors.Border,
+                        ),
                     )
                 }
             }
@@ -1167,22 +1238,19 @@ fun SyncHubScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     val isAnySyncing = isSyncingSteps || isSyncingWorkouts
-                    Button(
+                    OutlinedButton(
                         onClick = onSyncAllNow,
                         enabled = !isAnySyncing,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, RepsColors.Accent.copy(alpha = 0.7f)),
                         shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RepsColors.Accent,
-                            contentColor = RepsColors.OnAccent,
-                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp),
                     ) {
                         if (isAnySyncing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = RepsColors.OnAccent)
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = RepsColors.Accent)
                         } else {
-                            Text("Sync All Now", fontWeight = FontWeight.SemiBold)
+                            Text("Sync All Now", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

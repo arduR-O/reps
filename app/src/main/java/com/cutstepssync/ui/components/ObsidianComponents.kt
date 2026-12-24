@@ -14,13 +14,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,10 +43,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -48,17 +61,66 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.cutstepssync.ui.theme.RepsColors
 import java.text.NumberFormat
 import java.util.Locale
 
-/** Flat dark utility container with a solid 1.dp hairline border and zero decorative shadows or gradients. */
+/**
+ * Shared dark-mode modal bottom sheet that always stays cleanly below the Android status bar
+ * (keeping top-right close buttons 100% tappable) and forces light-on-dark system bar icons
+ * even when the device is in system Light Mode.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RepsModalBottomSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        containerColor = RepsColors.Surface,
+        modifier = modifier.statusBarsPadding().padding(top = 8.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(RepsColors.BorderStrong),
+                )
+            }
+        },
+    ) {
+        val view = LocalView.current
+        SideEffect {
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                val controller = WindowCompat.getInsetsController(dialogWindow, view)
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            }
+        }
+        content()
+    }
+}
+
+/** Flat dark utility container with tonal surface separation and subtle hairline border. */
 @Composable
 fun FlatCard(
     modifier: Modifier = Modifier,
     containerColor: Color = RepsColors.Surface,
     borderColor: Color = RepsColors.Border,
-    shape: Shape = RoundedCornerShape(10.dp),
+    shape: Shape = RoundedCornerShape(12.dp),
     contentPadding: PaddingValues = PaddingValues(14.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -144,6 +206,7 @@ fun LabeledNumericBox(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     focusRequester: FocusRequester? = null,
     selectAllOnFocus: Boolean = true,
+    onEnterPressed: (() -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     var pendingSelectAll by remember { mutableStateOf(false) }
@@ -202,6 +265,16 @@ fun LabeledNumericBox(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) {
+                        if (keyEvent.type == KeyEventType.KeyUp) {
+                            onEnterPressed?.invoke()
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
                 .onFocusChanged { state ->
                     val newlyFocused = state.isFocused && !focused
                     focused = state.isFocused
@@ -231,6 +304,84 @@ fun LabeledNumericBox(
                 ) {
                     if (value.isEmpty() && placeholder.isNotEmpty()) {
                         TabularText(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = RepsColors.TextMuted,
+                        )
+                    }
+                    innerTextField()
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Matching top-labeled flat dark text input (for names, notes, cues) so dialogs and sheets
+ * never mix floating-label Material boxes with top-labeled numeric fields.
+ */
+@Composable
+fun LabeledTextBox(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    isError: Boolean = false,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 4,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val borderColor = when {
+        isError -> RepsColors.Alert
+        focused -> RepsColors.Accent
+        else -> RepsColors.BorderStrong
+    }
+    val labelColor = when {
+        isError -> RepsColors.Alert
+        focused -> RepsColors.Accent
+        else -> RepsColors.TextSecondary
+    }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = labelColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                color = RepsColors.TextPrimary,
+                fontWeight = FontWeight.Normal,
+            ),
+            cursorBrush = SolidColor(RepsColors.Accent),
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused },
+            decorationBox = { innerTextField ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (singleLine) 48.dp else 76.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(RepsColors.InputSurface)
+                        .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = if (singleLine) 0.dp else 10.dp),
+                    contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+                ) {
+                    if (value.isEmpty() && placeholder.isNotEmpty()) {
+                        Text(
                             text = placeholder,
                             style = MaterialTheme.typography.bodyLarge,
                             color = RepsColors.TextMuted,
@@ -306,7 +457,7 @@ fun <T> RepsSegmentedControl(
     }
 }
 
-/** Compact KPI cell for 2x2 or 3-column analytical grids without nested card bloat. */
+/** Compact KPI cell with strong arm's-length tabular hierarchy. */
 @Composable
 fun KpiMetricCell(
     label: String,
@@ -317,22 +468,26 @@ fun KpiMetricCell(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(RepsColors.Surface)
-            .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.labelMedium,
             color = RepsColors.TextMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         TabularText(
             text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.displaySmall.copy(
+                fontSize = 24.sp,
+                lineHeight = 28.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+            ),
             color = valueColor,
         )
         if (!sublabel.isNullOrBlank()) {

@@ -95,6 +95,7 @@ import com.cutstepssync.ui.components.FlatPrTag
 import com.cutstepssync.ui.components.FullscreenChartDialog
 import com.cutstepssync.ui.components.KpiMetricCell
 import com.cutstepssync.ui.components.RepRangeDistributionVisual
+import com.cutstepssync.ui.components.RepsModalBottomSheet
 import com.cutstepssync.ui.components.RepsSegmentedControl
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.components.TrendBarPoint
@@ -1027,37 +1028,63 @@ private fun StatsPrLedgerContent(
             )
         }
 
-        // Secondary PR Type filter row using consistent neutral QuietMetricChip styling
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        // Pinned Type dropdown + scrolling Muscle Group chips so Type filter never scrolls off-screen
+        var prTypeMenuExpanded by remember { mutableStateOf(false) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(PrFilterType.entries, key = { it.name }) { type ->
-                QuietMetricChip(
-                    label = type.label,
-                    selected = prType == type,
-                    onClick = { prType = type },
-                    horizontalPadding = 10.dp,
+            Box {
+                FlatFilterChip(
+                    label = if (prType == PrFilterType.ALL) "Type: All ▾" else "${prType.label} ▾",
+                    selected = prType != PrFilterType.ALL,
+                    onClick = { prTypeMenuExpanded = true },
                 )
+                DropdownMenu(
+                    expanded = prTypeMenuExpanded,
+                    onDismissRequest = { prTypeMenuExpanded = false },
+                    containerColor = RepsColors.SurfaceRaised,
+                ) {
+                    PrFilterType.entries.forEach { type ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = type.label,
+                                    color = if (type == prType) RepsColors.Accent else RepsColors.TextPrimary,
+                                )
+                            },
+                            onClick = {
+                                prType = type
+                                prTypeMenuExpanded = false
+                            },
+                        )
+                    }
+                }
             }
-        }
-
-        // Edge-to-edge scrolling Muscle Group chips (proper horizontal contentPadding, no hard clip)
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            item(key = "pr_all_muscles") {
-                QuietMetricChip(label = "All Muscles", selected = selectedCategory == null, onClick = { selectedCategory = null })
-            }
-            items(MuscleGroupColors.StandardCategories, key = { it }) { cat ->
-                QuietMetricChip(
-                    label = cat,
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                )
+            VerticalDivider(
+                modifier = Modifier.height(22.dp),
+                thickness = 1.dp,
+                color = RepsColors.BorderStrong,
+            )
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                item(key = "pr_all_muscles") {
+                    FlatFilterChip(label = "All Muscles", selected = selectedCategory == null, onClick = { selectedCategory = null })
+                }
+                items(MuscleGroupColors.StandardCategories, key = { it }) { cat ->
+                    FlatFilterChip(
+                        label = cat,
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                    )
+                }
             }
         }
 
@@ -1314,7 +1341,7 @@ private fun StatsExerciseDirectoryContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("Exercise", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
-                    Text("Best", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
+                    Text("Est. 1RM", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextMuted)
                 }
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
 
@@ -2167,7 +2194,14 @@ private fun ExerciseDeepDiveBody(
                                             "${idx + 1}. " + listOfNotNull(d, t).joinToString(" · ")
                                         }
                                     }
-                                    TabularText(desc, MaterialTheme.typography.bodyMedium, color = RepsColors.TextPrimary)
+                                    TabularText(
+                                        text = desc,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 17.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = RepsColors.TextPrimary,
+                                    )
                                     if (set.isE1rmPr || set.isWeightPr || set.isRepPr) {
                                         val isCardioOrTimed = exercise.type == ExerciseType.DISTANCE_TIME ||
                                             exercise.type == ExerciseType.TIME
@@ -2370,11 +2404,9 @@ private fun ExercisePickerModal(
     }
 
     val keyboardController = LocalSoftwareKeyboardController.current
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { SheetDragHandle() },
-        containerColor = RepsColors.Surface,
     ) {
         Column(
             modifier = Modifier

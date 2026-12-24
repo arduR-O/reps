@@ -57,6 +57,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -98,6 +99,8 @@ import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.DragHandleButton
 import com.cutstepssync.ui.components.FlatPrTag
 import com.cutstepssync.ui.components.LabeledNumericBox
+import com.cutstepssync.ui.components.LabeledTextBox
+import com.cutstepssync.ui.components.RepsModalBottomSheet
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.components.clearFocusOnTap
 import com.cutstepssync.ui.components.formatDistanceCompact
@@ -160,11 +163,9 @@ fun TemplatesModalSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { !isDragging },
     )
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { SheetDragHandle() },
-        containerColor = RepsColors.Surface,
     ) {
         TemplatesSheetContent(
             templates = templates,
@@ -559,7 +560,8 @@ fun TemplatesSheetContent(
                                 modifier = Modifier.padding(start = 10.dp),
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            val shownItems = if (isExpanded) ordered else ordered.take(5)
+                            val showAllInline = ordered.size <= 6
+                            val shownItems = if (isExpanded || showAllInline) ordered else ordered.take(4)
                             Column(
                                 modifier = Modifier.padding(start = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -586,7 +588,7 @@ fun TemplatesSheetContent(
                                         )
                                     }
                                 }
-                                if (ordered.size > 5) {
+                                if (!showAllInline) {
                                     Text(
                                         text = if (isExpanded) "Show less" else "Show all ${ordered.size} exercises",
                                         style = MaterialTheme.typography.labelMedium,
@@ -617,9 +619,9 @@ fun TemplatesSheetContent(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 44.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(RepsColors.Surface)
-                                    .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
+                                    .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(8.dp))
                                     .clickable { onEditTemplate(tpl) }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
@@ -634,21 +636,23 @@ fun TemplatesSheetContent(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 44.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(RepsColors.AccentSubtle)
-                                    .border(1.dp, RepsColors.Accent.copy(alpha = 0.75f), RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isCurrentlyLoaded) RepsColors.AccentSubtle else RepsColors.Accent)
+                                    .then(
+                                        if (isCurrentlyLoaded) {
+                                            Modifier.border(1.dp, RepsColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .clickable { onSelectTemplate(tpl) }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = when {
-                                        isCurrentlyLoaded -> "Reload"
-                                        hasAnyDayExercises -> "Switch / Add"
-                                        else -> "Load"
-                                    },
+                                    text = if (isCurrentlyLoaded) "Reload" else "Load",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = RepsColors.Accent,
+                                    color = if (isCurrentlyLoaded) RepsColors.Accent else RepsColors.OnAccent,
                                 )
                             }
                         }
@@ -805,11 +809,9 @@ fun TemplateBuilderModalSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { !isDragging },
     )
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { SheetDragHandle() },
-        containerColor = RepsColors.Surface,
     ) {
         TemplateBuilderSheetContent(
             existing = existing,
@@ -853,6 +855,29 @@ fun TemplateBuilderSheetContent(
         }
     }
     var showAddPicker by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    val initialSnapshot = remember(existing) {
+        val initName = existing?.template?.name.orEmpty().trim()
+        val initRows = existing?.orderedItems?.map { item ->
+            "${item.exercise.id}:${item.templateExercise.targetSets}:${item.templateExercise.targetReps}:${item.templateExercise.normalizedMaxReps ?: ""}"
+        }.orEmpty()
+        initName to initRows
+    }
+    val hasUnsavedChanges = name.trim() != initialSnapshot.first ||
+        draftItems.map { "${it.exercise.id}:${it.setsText}:${it.minRepsText}:${it.maxRepsText}" } != initialSnapshot.second
+
+    fun requestDismiss() {
+        if (hasUnsavedChanges) {
+            confirmDiscard = true
+        } else {
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = hasUnsavedChanges && !showAddPicker) {
+        confirmDiscard = true
+    }
 
     val listState = rememberLazyListState()
     val reorderState = rememberVerticalReorderState(listState) { fromKey, toKey ->
@@ -897,7 +922,7 @@ fun TemplateBuilderSheetContent(
                 color = RepsColors.TextPrimary,
             )
             IconButton(
-                onClick = onDismiss,
+                onClick = { requestDismiss() },
                 modifier = Modifier.size(44.dp),
             ) {
                 Icon(
@@ -908,13 +933,13 @@ fun TemplateBuilderSheetContent(
             }
         }
 
-        OutlinedTextField(
+        LabeledTextBox(
+            label = "Template Name",
             value = name,
             onValueChange = { name = it },
-            label = { Text("Template Name") },
+            placeholder = "e.g. Upper A",
             isError = duplicateName,
             singleLine = true,
-            shape = RoundedCornerShape(8.dp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
             modifier = Modifier.fillMaxWidth(),
@@ -996,12 +1021,12 @@ fun TemplateBuilderSheetContent(
                         Spacer(modifier = Modifier.width(8.dp))
                         IconButton(
                             onClick = { draftItems.removeAt(idx) },
-                            modifier = Modifier.size(48.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.Delete,
+                                Icons.Rounded.Close,
                                 contentDescription = "Remove ${item.exercise.name}",
-                                tint = RepsColors.Alert,
+                                tint = RepsColors.TextMuted,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -1119,6 +1144,36 @@ fun TemplateBuilderSheetContent(
         }
     }
 
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            containerColor = RepsColors.Surface,
+            title = { Text("Discard changes?") },
+            text = {
+                Text(
+                    text = "Your template edits haven't been saved yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RepsColors.TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDiscard = false
+                        onDismiss()
+                    },
+                ) {
+                    Text("Discard", color = RepsColors.Alert, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) {
+                    Text("Keep Editing", color = RepsColors.TextSecondary)
+                }
+            },
+        )
+    }
+
     if (showAddPicker) {
         ExerciseSearchModalSheet(
             exercises = exercises,
@@ -1194,7 +1249,7 @@ fun TemplateLoadModeDialog(
                             .height(44.dp),
                     ) {
                         Text(
-                            text = if (isToday) "Append to Today" else "Append to Day",
+                            text = "Add to Current Plan",
                             color = RepsColors.TextPrimary,
                             fontWeight = FontWeight.Medium,
                         )
@@ -1204,7 +1259,9 @@ fun TemplateLoadModeDialog(
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = RepsColors.TextSecondary)
+            }
         },
     )
 }
@@ -1312,17 +1369,26 @@ fun DayQueueManagerModalSheet(
         }
     }
 
+    val orderedEntries = remember { mutableStateListOf<Pair<ExerciseEntity, QueuedExerciseSlot>>().apply { addAll(entries) } }
     val reorderState = rememberVerticalReorderState(listState) { fromKey, toKey ->
         val fromId = fromKey as? Long ?: return@rememberVerticalReorderState
         val toId = toKey as? Long ?: return@rememberVerticalReorderState
-        if (onMoveByIds != null) {
-            onMoveByIds(fromId, toId)
-        } else {
-            val fromIdx = entries.indexOfFirst { it.first.id == fromId }
-            val toIdx = entries.indexOfFirst { it.first.id == toId }
-            if (fromIdx in entries.indices && toIdx in entries.indices && fromIdx != toIdx) {
+        val fromIdx = orderedEntries.indexOfFirst { it.first.id == fromId }
+        val toIdx = orderedEntries.indexOfFirst { it.first.id == toId }
+        if (fromIdx in orderedEntries.indices && toIdx in orderedEntries.indices && fromIdx != toIdx) {
+            val moved = orderedEntries.removeAt(fromIdx)
+            orderedEntries.add(toIdx, moved)
+            if (onMoveByIds != null) {
+                onMoveByIds(fromId, toId)
+            } else {
                 onMove(fromIdx, toIdx)
             }
+        }
+    }
+    LaunchedEffect(entries, reorderState.isDragging) {
+        if (!reorderState.isDragging) {
+            orderedEntries.clear()
+            orderedEntries.addAll(entries)
         }
     }
     val sheetState = rememberModalBottomSheetState(
@@ -1330,11 +1396,9 @@ fun DayQueueManagerModalSheet(
         confirmValueChange = { !reorderState.isDragging },
     )
 
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { SheetDragHandle() },
-        containerColor = RepsColors.Surface,
     ) {
         val hasUnlogged = entries.any { (ex, _) -> (loggedCountsByExerciseId[ex.id] ?: 0) == 0 }
         Column(
@@ -1396,7 +1460,7 @@ fun DayQueueManagerModalSheet(
                     .weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(entries, key = { _, (ex, _) -> ex.id }) { _, (ex, slot) ->
+                itemsIndexed(orderedEntries, key = { _, (ex, _) -> ex.id }) { _, (ex, slot) ->
                     val logged = loggedCountsByExerciseId[ex.id] ?: 0
                     val isDraggingThis = reorderState.draggingKey == ex.id
                     val subtitle = listOfNotNull(
@@ -1746,11 +1810,9 @@ fun ExerciseSearchModalSheet(
     onDeleteUnusedExercise: ((Long) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { SheetDragHandle() },
-        containerColor = RepsColors.Surface,
     ) {
         ExerciseSearchSheetContent(
             exercises = exercises,
@@ -1791,11 +1853,15 @@ fun ExerciseSearchSheetContent(
     val haptic = LocalHapticFeedback.current
     var query by remember { mutableStateOf("") }
     var showArchivedOnly by remember { mutableStateOf(false) }
-    var selectedCategory by remember(initialCategory) {
+    var selectedCategory by remember(initialCategory, exercises, excludedExerciseId) {
         val validInitial = initialCategory?.takeIf { cat ->
             MuscleGroupColors.StandardCategories.any { it.equals(cat, ignoreCase = true) }
         }
-        mutableStateOf(validInitial)
+        // If replacing and this category has zero other exercises, open directly on "All" instead of a dead-end empty state.
+        val hasAlternativesInCategory = validInitial != null && exercises.any { ex ->
+            ex.id != excludedExerciseId && ex.category.equals(validInitial, ignoreCase = true)
+        }
+        mutableStateOf(if (hasAlternativesInCategory) validInitial else null)
     }
     var showCreateForm by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -2023,12 +2089,17 @@ fun ExerciseSearchSheetContent(
             )
 
             val categoryRowState = rememberLazyListState()
-            LaunchedEffect(initialCategory) {
-                val catIdx = allCategories.indexOfFirst {
-                    it.equals(initialCategory, ignoreCase = true)
-                }
-                if (catIdx >= 0) {
-                    categoryRowState.scrollToItem(catIdx)
+            LaunchedEffect(selectedCategory, showArchivedOnly) {
+                if (!showArchivedOnly && selectedCategory == null) {
+                    categoryRowState.animateScrollToItem(0)
+                } else if (selectedCategory != null) {
+                    val catIdx = allCategories.indexOfFirst {
+                        it.equals(selectedCategory, ignoreCase = true)
+                    }
+                    if (catIdx >= 0) {
+                        // +1 accounts for "All" at index 0; subtract 1 to keep preceding context visible.
+                        categoryRowState.animateScrollToItem(catIdx.coerceAtLeast(0))
+                    }
                 }
             }
             LazyRow(
@@ -2388,10 +2459,10 @@ fun QuietMetricChip(
         modifier = modifier
             .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(if (selected) RepsColors.SurfaceRaised else RepsColors.Canvas)
+            .background(if (selected) RepsColors.AccentSubtle else RepsColors.Canvas)
             .border(
                 width = 1.dp,
-                color = if (selected) RepsColors.TextSecondary.copy(alpha = 0.65f) else RepsColors.Border,
+                color = if (selected) RepsColors.Accent else RepsColors.Border,
                 shape = RoundedCornerShape(6.dp),
             )
             .clickable {
@@ -2407,7 +2478,7 @@ fun QuietMetricChip(
                 fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
-            color = if (selected) RepsColors.TextPrimary else RepsColors.TextMuted,
+            color = if (selected) RepsColors.Accent else RepsColors.TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2424,18 +2495,26 @@ fun SessionRecapModalSheet(
     isSyncing: Boolean,
     onDismiss: () -> Unit,
     onConfirmFinish: (Boolean) -> Unit,
+    today: LocalDate = LocalDate.now(),
+    onOpenSyncSettings: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var writeToHc by remember(hcWriteBackEnabled, hasWriteExercisePermission) {
         mutableStateOf(hcWriteBackEnabled && hasWriteExercisePermission)
     }
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val dateLabel = remember(date, today) {
+        val fmt = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+        when (date) {
+            today -> "Today, ${date.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))}"
+            today.minusDays(1) -> "Yesterday, ${date.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))}"
+            else -> date.format(fmt)
+        }
+    }
 
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { SheetDragHandle() },
-        containerColor = RepsColors.Surface,
     ) {
         Column(
             modifier = Modifier
@@ -2446,7 +2525,7 @@ fun SessionRecapModalSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Finish Workout · $date",
+                text = "Finish Workout · $dateLabel",
                 style = MaterialTheme.typography.headlineSmall,
                 color = RepsColors.TextPrimary,
             )
@@ -2470,7 +2549,7 @@ fun SessionRecapModalSheet(
                 TabularText(
                     text = text,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (delta >= 0.0) RepsColors.Gain else RepsColors.Alert,
+                    color = if (delta >= 0.0) RepsColors.Gain else RepsColors.TextSecondary,
                 )
             }
 
@@ -2480,22 +2559,48 @@ fun SessionRecapModalSheet(
                     .clip(RoundedCornerShape(8.dp))
                     .background(RepsColors.Canvas)
                     .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .then(
+                        if (!hasWriteExercisePermission && onOpenSyncSettings != null) {
+                            Modifier.clickable {
+                                onDismiss()
+                                onOpenSyncSettings()
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Write to Health Connect", style = MaterialTheme.typography.titleSmall, color = RepsColors.TextPrimary)
                     Text(
-                        text = if (hasWriteExercisePermission) "Saves session to Health Connect" else "Enable write-back in Body tab",
+                        text = if (hasWriteExercisePermission) {
+                            "Saves session to Health Connect"
+                        } else if (onOpenSyncSettings != null) {
+                            "Tap to enable in Steps & Sync →"
+                        } else {
+                            "Enable write-back in Body → Steps & Sync"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = RepsColors.TextMuted,
+                        color = if (!hasWriteExercisePermission && onOpenSyncSettings != null) RepsColors.Accent else RepsColors.TextMuted,
                     )
                 }
                 Switch(
                     checked = writeToHc,
                     enabled = hasWriteExercisePermission,
                     onCheckedChange = { writeToHc = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = RepsColors.OnAccent,
+                        checkedTrackColor = RepsColors.Accent,
+                        uncheckedThumbColor = RepsColors.TextSecondary,
+                        uncheckedTrackColor = RepsColors.InputSurface,
+                        uncheckedBorderColor = RepsColors.BorderStrong,
+                        disabledUncheckedThumbColor = RepsColors.TextMuted,
+                        disabledUncheckedTrackColor = RepsColors.Surface,
+                        disabledUncheckedBorderColor = RepsColors.Border,
+                    ),
                 )
             }
 
@@ -2654,11 +2759,9 @@ fun ExerciseHistoryModalSheet(
     onOpenFullStats: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { SheetDragHandle() },
-        containerColor = RepsColors.Surface,
     ) {
         ExerciseHistorySheetContent(
             exercise = exercise,
@@ -2672,6 +2775,53 @@ fun ExerciseHistoryModalSheet(
     }
 }
 
+private data class HistoryDisplayGroup(
+    val startIndex: Int,
+    val endIndex: Int,
+    val representative: WorkoutSetEntity,
+    val repeatCount: Int,
+)
+
+private fun groupHistorySetsForGlance(sets: List<WorkoutSetEntity>): List<HistoryDisplayGroup> {
+    val groups = mutableListOf<HistoryDisplayGroup>()
+    var i = 0
+    while (i < sets.size) {
+        val current = sets[i]
+        val hasPr = current.isE1rmPr || current.isWeightPr || current.isRepPr
+        val hasNote = !current.comment.isNullOrBlank()
+        if (hasPr || hasNote) {
+            groups.add(HistoryDisplayGroup(i + 1, i + 1, current, 1))
+            i++
+            continue
+        }
+        var j = i + 1
+        while (j < sets.size) {
+            val next = sets[j]
+            val nextHasPr = next.isE1rmPr || next.isWeightPr || next.isRepPr
+            val nextHasNote = !next.comment.isNullOrBlank()
+            val sameMetrics = !nextHasPr && !nextHasNote &&
+                next.weightKg == current.weightKg &&
+                next.reps == current.reps &&
+                next.distance == current.distance &&
+                next.distanceUnit == current.distanceUnit &&
+                next.durationSec == current.durationSec
+            if (!sameMetrics) break
+            j++
+        }
+        val count = j - i
+        if (count >= 3) {
+            groups.add(HistoryDisplayGroup(i + 1, j, current, count))
+            i = j
+        } else {
+            for (k in i until j) {
+                groups.add(HistoryDisplayGroup(k + 1, k + 1, sets[k], 1))
+            }
+            i = j
+        }
+    }
+    return groups
+}
+
 @Composable
 fun ExerciseHistorySheetContent(
     exercise: ExerciseEntity,
@@ -2683,6 +2833,7 @@ fun ExerciseHistorySheetContent(
     onEditNotes: (() -> Unit)? = null,
     onDismiss: () -> Unit = {},
 ) {
+    val haptic = LocalHapticFeedback.current
     val sessions = remember(allSetsForExercise, excludeDate) {
         allSetsForExercise
             .filter { it.date != excludeDate }
@@ -2693,9 +2844,10 @@ fun ExerciseHistorySheetContent(
     }
     val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
     val yearDateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US) }
-    val currentYear = remember(excludeDate) {
-        runCatching { LocalDate.parse(excludeDate).year }.getOrDefault(LocalDate.now().year)
+    val referenceDate = remember(excludeDate) {
+        runCatching { LocalDate.parse(excludeDate) }.getOrDefault(LocalDate.now())
     }
+    val currentYear = referenceDate.year
 
     Column(
         modifier = modifier
@@ -2703,23 +2855,23 @@ fun ExerciseHistorySheetContent(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = exercise.name,
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 19.sp, lineHeight = 24.sp),
                     color = RepsColors.TextPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${exercise.category} · Recent History",
+                    text = "${exercise.category} · Recent Sessions",
                     style = MaterialTheme.typography.bodySmall,
                     color = RepsColors.TextMuted,
                 )
@@ -2742,30 +2894,30 @@ fun ExerciseHistorySheetContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(RepsColors.Canvas)
-                    .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
+                    .border(1.dp, RepsColors.Border, RoundedCornerShape(10.dp))
                     .then(if (onEditNotes != null) Modifier.clickable(onClick = onEditNotes) else Modifier)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Cue", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextSecondary)
+                    Text("Form Cue", style = MaterialTheme.typography.labelMedium, color = RepsColors.Accent)
                     if (onEditNotes != null) {
                         Text(
                             text = "Edit",
                             style = MaterialTheme.typography.labelMedium,
-                            color = RepsColors.Accent,
+                            color = RepsColors.TextSecondary,
                         )
                     }
                 }
                 Text(
                     text = exercise.notes,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.5.sp, lineHeight = 20.sp),
                     color = RepsColors.TextPrimary,
                 )
             }
@@ -2775,14 +2927,14 @@ fun ExerciseHistorySheetContent(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(RepsColors.Canvas)
-                    .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
-                    .padding(16.dp),
+                    .border(1.dp, RepsColors.Border, RoundedCornerShape(10.dp))
+                    .padding(18.dp),
             ) {
                 Text(
                     text = "No previous sessions logged.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = RepsColors.TextMuted,
                 )
             }
@@ -2791,30 +2943,78 @@ fun ExerciseHistorySheetContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                items(sessions, key = { it.key }) { (date, sets) ->
+                itemsIndexed(sessions, key = { _, entry -> entry.key }) { sessionIdx, (date, sets) ->
                     val parsed = runCatching { LocalDate.parse(date) }.getOrNull()
                     val formatted = when {
                         parsed == null -> date
                         parsed.year == currentYear -> parsed.format(dateFmt)
                         else -> parsed.format(yearDateFmt)
                     }
+                    val daysAgo = parsed?.let {
+                        java.time.temporal.ChronoUnit.DAYS.between(it, referenceDate).toInt()
+                    }
+                    val relativeLabel = when {
+                        daysAgo == null || daysAgo <= 0 -> null
+                        daysAgo == 1 -> "1d ago"
+                        daysAgo < 30 -> "${daysAgo}d ago"
+                        else -> "${daysAgo / 7}w ago"
+                    }
                     val sessionVol = sets.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+                    val displayGroups = remember(sets) { groupHistorySetsForGlance(sets) }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(RepsColors.Canvas)
-                            .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp)),
+                            .border(
+                                width = 1.dp,
+                                color = if (sessionIdx == 0) RepsColors.BorderStrong else RepsColors.Border,
+                                shape = RoundedCornerShape(12.dp),
+                            ),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .background(if (sessionIdx == 0) RepsColors.SurfaceRaised.copy(alpha = 0.55f) else RepsColors.Canvas)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TabularText(formatted, MaterialTheme.typography.labelMedium, color = RepsColors.TextSecondary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                TabularText(
+                                    text = formatted,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = RepsColors.TextPrimary,
+                                )
+                                if (sessionIdx == 0) {
+                                    Text(
+                                        text = "Last",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = RepsColors.Accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(RepsColors.AccentSubtle)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (relativeLabel != null) {
+                                    TabularText(
+                                        text = relativeLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = RepsColors.TextMuted,
+                                    )
+                                }
+                            }
                             if (sessionVol > 0.0) {
                                 val intFmt = NumberFormat.getIntegerInstance(Locale.US)
                                 val rounded = kotlin.math.round(sessionVol * 10.0) / 10.0
@@ -2826,120 +3026,126 @@ fun ExerciseHistorySheetContent(
                                     "${intFmt.format(whole)}.$tenths kg"
                                 }
                                 TabularText(
-                                    volText,
-                                    MaterialTheme.typography.labelSmall,
-                                    color = RepsColors.TextMuted,
+                                    text = volText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = RepsColors.TextSecondary,
                                 )
                             }
                         }
                         HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-                        sets.forEachIndexed { idx, set ->
+
+                        displayGroups.forEachIndexed { grpIdx, grp ->
+                            val set = grp.representative
                             val e1rmVal = if ((set.weightKg ?: 0.0) > 0.0 && (set.reps ?: 0) > 0) {
                                 WorkoutAnalytics.estimate1Rm(set.weightKg!!, set.reps!!)
                             } else {
                                 null
                             }
-                            Row(
+                            val label = when (exercise.type) {
+                                ExerciseType.DISTANCE_TIME, ExerciseType.TIME -> {
+                                    val d = set.distance?.let { "${formatDistanceCompact(it)} ${set.distanceUnit.orEmpty()}".trim() }
+                                    val t = set.durationSec?.let(FitNotesCsv::formatDurationCompact)
+                                    listOfNotNull(d, t).joinToString(" · ")
+                                }
+                                ExerciseType.BODYWEIGHT_REPS -> {
+                                    val w = set.weightKg ?: 0.0
+                                    if (w > 0.0) "BW + ${formatKgCompact(w)} kg × ${set.reps ?: 0}"
+                                    else "Bodyweight × ${set.reps ?: 0}"
+                                }
+                                ExerciseType.WEIGHT_REPS -> {
+                                    val w = set.weightKg ?: 0.0
+                                    if (w > 0.0) "${formatKgCompact(w)} kg × ${set.reps ?: 0}"
+                                    else "Bodyweight × ${set.reps ?: 0}"
+                                }
+                            }
+                            val indexLabel = if (grp.repeatCount > 1) {
+                                "${grp.startIndex}–${grp.endIndex}"
+                            } else {
+                                "${grp.startIndex}"
+                            }
+
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onCopySetToInput(set) }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onCopySetToInput(set)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Row(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.Top,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    TabularText(
-                                        text = "${idx + 1}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = RepsColors.TextMuted,
-                                        modifier = Modifier.widthIn(min = 22.dp),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        val label = when (exercise.type) {
-                                            ExerciseType.DISTANCE_TIME, ExerciseType.TIME -> {
-                                                val d = set.distance?.let { "${formatDistanceCompact(it)} ${set.distanceUnit.orEmpty()}".trim() }
-                                                val t = set.durationSec?.let(FitNotesCsv::formatDurationCompact)
-                                                listOfNotNull(d, t).joinToString(" · ")
-                                            }
-                                            ExerciseType.BODYWEIGHT_REPS -> {
-                                                val w = set.weightKg ?: 0.0
-                                                if (w > 0.0) "Bodyweight + ${formatKgCompact(w)} kg × ${set.reps ?: 0}"
-                                                else "Bodyweight × ${set.reps ?: 0}"
-                                            }
-                                            ExerciseType.WEIGHT_REPS -> {
-                                                val w = set.weightKg ?: 0.0
-                                                if (w > 0.0) "${formatKgCompact(w)} kg × ${set.reps ?: 0}"
-                                                else "Bodyweight × ${set.reps ?: 0}"
-                                            }
-                                        }
-                                        @OptIn(ExperimentalLayoutApi::class)
-                                        FlowRow(
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        TabularText(
+                                            text = indexLabel,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                                            color = RepsColors.TextMuted,
+                                            modifier = Modifier.widthIn(min = 26.dp),
+                                        )
+                                        TabularText(
+                                            text = label,
+                                            style = MaterialTheme.typography.titleLarge.copy(
+                                                fontSize = 20.sp,
+                                                lineHeight = 24.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = (-0.3).sp,
+                                            ),
+                                            color = RepsColors.TextPrimary,
+                                        )
+                                        if (grp.repeatCount > 1) {
                                             TabularText(
-                                                text = label,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = RepsColors.TextPrimary,
-                                                modifier = Modifier.align(Alignment.CenterVertically),
+                                                text = "${grp.repeatCount} sets",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = RepsColors.Accent,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(RepsColors.AccentSubtle)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                                             )
-                                            if (e1rmVal != null) {
-                                                TabularText(
-                                                    text = "Est. 1RM ${formatKgOneDecimal(e1rmVal)} kg",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = RepsColors.TextMuted,
-                                                    modifier = Modifier.align(Alignment.CenterVertically),
-                                                )
-                                            }
-                                            if (set.isE1rmPr || set.isWeightPr || set.isRepPr) {
-                                                val isCardioOrTimed = exercise.type == ExerciseType.DISTANCE_TIME ||
-                                                    exercise.type == ExerciseType.TIME
-                                                val tag = when {
-                                                    set.isE1rmPr -> "1RM PR"
-                                                    set.isWeightPr -> if (isCardioOrTimed) "Dist PR" else "Weight PR"
-                                                    else -> if (isCardioOrTimed) "Time PR" else "Rep PR"
-                                                }
-                                                FlatPrTag(
-                                                    label = tag,
-                                                    modifier = Modifier.align(Alignment.CenterVertically),
-                                                )
-                                            }
                                         }
-                                        if (!set.comment.isNullOrBlank()) {
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = set.comment,
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (set.isE1rmPr || set.isWeightPr || set.isRepPr) {
+                                            val isCardioOrTimed = exercise.type == ExerciseType.DISTANCE_TIME ||
+                                                exercise.type == ExerciseType.TIME
+                                            val tag = when {
+                                                set.isE1rmPr -> "1RM PR"
+                                                set.isWeightPr -> if (isCardioOrTimed) "Dist PR" else "Weight PR"
+                                                else -> if (isCardioOrTimed) "Time PR" else "Rep PR"
+                                            }
+                                            FlatPrTag(label = tag)
+                                        }
+                                        if (e1rmVal != null) {
+                                            TabularText(
+                                                text = "1RM ${formatKgOneDecimal(e1rmVal)}",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = RepsColors.TextSecondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
+                                                color = RepsColors.TextMuted,
                                             )
                                         }
                                     }
                                 }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .heightIn(min = 32.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(RepsColors.SurfaceRaised)
-                                        .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
-                                        .clickable { onCopySetToInput(set) }
-                                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
+                                if (!set.comment.isNullOrBlank()) {
                                     Text(
-                                        text = "Use",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = RepsColors.Accent,
+                                        text = set.comment,
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 19.sp),
+                                        color = RepsColors.TextSecondary,
+                                        modifier = Modifier.padding(start = 36.dp),
                                     )
                                 }
                             }
-                            if (idx < sets.lastIndex) {
+                            if (grpIdx < displayGroups.lastIndex) {
                                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                             }
                         }
@@ -3091,29 +3297,42 @@ fun EditSetDialog(
                         focusRequester = timeFocus,
                     )
                 }
-                OutlinedTextField(
+                LabeledTextBox(
+                    label = "Note",
                     value = commentText,
                     onValueChange = { commentText = it },
-                    label = { Text("Note") },
+                    placeholder = "Optional set note",
+                    singleLine = false,
+                    minLines = 2,
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = isValid,
-                onClick = { onSave(buildUpdatedSet()) },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Save", color = if (isValid) RepsColors.Accent else RepsColors.TextMuted)
-            }
-        },
-        dismissButton = {
-            Row {
                 TextButton(onClick = onDelete) {
-                    Text("Delete", color = RepsColors.Alert)
+                    Text("Delete", color = RepsColors.Alert, fontWeight = FontWeight.Medium)
                 }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = RepsColors.TextSecondary)
+                    }
+                    TextButton(
+                        enabled = isValid,
+                        onClick = { onSave(buildUpdatedSet()) },
+                    ) {
+                        Text(
+                            text = "Save",
+                            color = if (isValid) RepsColors.Accent else RepsColors.TextMuted,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
         },
     )
@@ -3131,20 +3350,25 @@ fun SetCommentDialog(
         containerColor = RepsColors.Surface,
         title = { Text("Set Note") },
         text = {
-            OutlinedTextField(
+            LabeledTextBox(
+                label = "Note",
                 value = text,
                 onValueChange = { text = it },
+                placeholder = "Form cue or how the set felt",
+                singleLine = false,
                 minLines = 2,
                 maxLines = 4,
             )
         },
         confirmButton = {
             TextButton(onClick = { onSave(text) }) {
-                Text("Save", color = RepsColors.Accent)
+                Text("Save", color = RepsColors.Accent, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = RepsColors.TextSecondary)
+            }
         },
     )
 }

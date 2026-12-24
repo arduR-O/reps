@@ -101,16 +101,23 @@ fun SleepDurationBarChart(
         return
     }
 
-    val maxHours = maxOf(10.0, ceil((maxOf(entries.maxOf { it.hours }, targetHours) + 0.5) / 2.0) * 2.0)
-    val majorHourTicks = remember(maxHours) {
-        val step = if (maxHours <= 12.0) 2.0 else 3.0
+    val minObserved = entries.minOf { it.hours }
+    val maxObserved = entries.maxOf { it.hours }
+    val minHours = kotlin.math.floor((minOf(minObserved, targetHours) - 1.0)).coerceIn(0.0, 4.0)
+    val maxHours = maxOf(
+        minHours + 4.0,
+        ceil((maxOf(maxObserved, targetHours) + 0.5) / 1.0) * 1.0,
+    ).coerceAtLeast(9.0)
+    val hourSpan = (maxHours - minHours).coerceAtLeast(1.0)
+    val majorHourTicks = remember(minHours, maxHours) {
+        val step = if (hourSpan <= 6.0) 1.0 else 2.0
         buildList {
             var h = maxHours
-            while (h > 0.01) {
+            while (h > minHours + 0.01) {
                 add(h)
                 h -= step
             }
-            add(0.0)
+            add(minHours)
         }
     }
     val active = selectedIndex?.let { entries.getOrNull(it) } ?: entries.last()
@@ -322,7 +329,7 @@ fun SleepDurationBarChart(
             val plotW = (plotRight - plotLeft).coerceAtLeast(1f)
 
             fun yFor(hours: Double): Float =
-                padTop + plotH * (1f - (hours / maxHours).toFloat().coerceIn(0f, 1f))
+                padTop + plotH * (1f - ((hours - minHours) / hourSpan).toFloat().coerceIn(0f, 1f))
 
             val targetY = yFor(targetHours)
             val minLabelSep = maxTickHeightPx + 4.dp.toPx()
@@ -335,11 +342,11 @@ fun SleepDurationBarChart(
 
             majorTickLayouts.forEach { (hrs, layout) ->
                 val y = yFor(hrs)
-                val isZero = hrs <= 0.001
-                val nearTarget = !isZero && abs(y - targetY) < minLabelSep
+                val isBase = abs(hrs - minHours) <= 0.001
+                val nearTarget = !isBase && abs(y - targetY) < minLabelSep
                 drawLine(
                     color = when {
-                        isZero -> RepsColors.BorderStrong
+                        isBase -> RepsColors.BorderStrong
                         nearTarget -> RepsColors.Border.copy(alpha = 0.35f)
                         else -> RepsColors.Border
                     },
@@ -368,16 +375,20 @@ fun SleepDurationBarChart(
 
             val activeBarIdx = selectedIndex ?: entries.lastIndex
             entries.forEachIndexed { idx, entry ->
-                val frac = (entry.hours / maxHours).toFloat().coerceIn(0.02f, 1f)
+                val frac = ((entry.hours - minHours) / hourSpan).toFloat().coerceIn(0.05f, 1f)
                 val barH = plotH * frac
                 val left = plotLeft + idx * slotW + (slotW - barW) / 2f
                 val top = baselineY - barH
                 val isSelected = selectedIndex == idx
                 val isActive = activeBarIdx == idx
+                val baseColor = when {
+                    entry.hours >= targetHours -> RepsColors.Gain
+                    entry.hours >= targetHours - 0.5 -> RepsColors.ChartBlue
+                    else -> BelowTargetBarColor
+                }
                 val barColor = when {
                     isSelected -> RepsColors.Accent
-                    entry.hours >= targetHours -> RepsColors.Gain.copy(alpha = if (isActive) 1.0f else 0.78f)
-                    else -> BelowTargetBarColor.copy(alpha = if (isActive) 1.0f else 0.78f)
+                    else -> baseColor.copy(alpha = if (isActive) 0.95f else 0.72f)
                 }
                 drawRoundRect(
                     color = barColor,
@@ -426,12 +437,13 @@ fun SleepDurationBarChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = yAxisAreaDp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LegendSwatch(color = RepsColors.Gain.copy(alpha = 0.85f), label = "≥ ${String.format(Locale.US, "%.1f", targetHours)} h")
-            LegendSwatch(color = BelowTargetBarColor, label = "< ${String.format(Locale.US, "%.1f", targetHours)} h")
-            LegendDash(color = RepsColors.Accent, label = "${String.format(Locale.US, "%.1f", targetHours)} h target")
+            LegendSwatch(color = RepsColors.ChartBlue.copy(alpha = 0.85f), label = "Near")
+            LegendSwatch(color = BelowTargetBarColor, label = "< ${String.format(Locale.US, "%.1f", (targetHours - 0.5).coerceAtLeast(0.0))} h")
+            LegendDash(color = RepsColors.Accent, label = "Target")
         }
     }
 }

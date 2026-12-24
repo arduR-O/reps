@@ -429,10 +429,10 @@ private fun MonthGrid(
     val firstDay = month.atDay(1)
     val leadingBlanks = (firstDay.dayOfWeek.value - DayOfWeek.MONDAY.value + 7) % 7
     val totalDays = month.lengthOfMonth()
+    val weekRows = ((leadingBlanks + totalDays + 6) / 7).coerceIn(4, 6)
 
-    // Always render 6 fixed rows so swiping between 4/5/6-week months never jumps the preview card.
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        repeat(6) { row ->
+        repeat(weekRows) { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -459,7 +459,7 @@ private fun MonthGrid(
                         }
                         val border = when {
                             isSelected -> RepsColors.Accent
-                            isToday -> RepsColors.ChartBlue
+                            isToday -> RepsColors.TextPrimary.copy(alpha = 0.85f)
                             daySets.isNotEmpty() -> RepsColors.Border
                             else -> Color.Transparent
                         }
@@ -496,7 +496,7 @@ private fun MonthGrid(
                                 ),
                                 color = when {
                                     isSelected -> RepsColors.Accent
-                                    isToday -> RepsColors.ChartBlue
+                                    isToday -> RepsColors.TextPrimary
                                     daySets.isNotEmpty() -> RepsColors.TextPrimary
                                     else -> RepsColors.TextMuted
                                 },
@@ -601,41 +601,47 @@ private fun DayPreviewCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val setWord = if (items.size == 1) "1 set" else "${items.size} sets"
-                            TabularText(
-                                text = "$setWord · $topSummary",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = RepsColors.TextSecondary,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = exercise.category,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = catColor.copy(alpha = 0.90f),
+                                    maxLines = 1,
+                                )
+                                TabularText(
+                                    text = "· $setWord · $topSummary",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RepsColors.TextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (comments.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { onInspectNotes(exercise.name, comments) },
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = RepsIcons.Chat,
-                                        contentDescription = "View session note",
-                                        tint = RepsColors.Accent,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                        if (comments.isNotEmpty() || hasPr) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (comments.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { onInspectNotes(exercise.name, comments) },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = RepsIcons.Chat,
+                                            contentDescription = "View session note",
+                                            tint = RepsColors.Accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                if (hasPr) {
+                                    FlatPrTag(label = "PR")
                                 }
                             }
-                            if (hasPr) {
-                                FlatPrTag(label = "PR")
-                            }
-                            Text(
-                                text = exercise.category,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = catColor.copy(alpha = 0.90f),
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                     if (idx < grouped.size - 1) {

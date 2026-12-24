@@ -291,7 +291,8 @@ class NavigationBackStackTest {
         composeRule.waitForIdle()
 
         assertEquals(RepsRoutes.LOG_DATE_PATTERN, navController.currentDestination?.route)
-        assertEquals(targetDate, observedDate)
+        // Root Log's global selectedDate stays untouched (Today) so returning to Log never traps the user on a past day!
+        assertEquals(today, observedDate)
         composeRule.onNodeWithText("Sat, Dec 19").assertExists()
         // Bottom navigation bar stays visible on LOG_DATE_PATTERN so user is never stranded
         composeRule.onNodeWithText("Calendar").assertExists()

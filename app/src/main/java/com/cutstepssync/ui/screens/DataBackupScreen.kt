@@ -255,18 +255,15 @@ fun DataBackupScreen(
                     color = RepsColors.TextMuted,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Button(
+                OutlinedButton(
                     onClick = onExportAllCsvZip,
                     shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RepsColors.Accent,
-                        contentColor = RepsColors.OnAccent,
-                    ),
+                    border = BorderStroke(1.dp, RepsColors.Accent.copy(alpha = 0.75f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(46.dp),
                 ) {
-                    Text("Export All (.zip)", fontWeight = FontWeight.SemiBold)
+                    Text("Export All (.zip)", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(

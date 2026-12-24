@@ -358,7 +358,12 @@ object WorkoutAnalytics {
     ): SessionTonnageSummary {
         val todaySets = allSets.filter { it.set.date == date }
         val todayTonnage = todaySets.sumOf { (it.set.weightKg ?: 0.0) * (it.set.reps ?: 0) }
-        val todayPrCount = todaySets.count { it.set.isWeightPr || it.set.isRepPr || it.set.isE1rmPr }
+        // Match Stats -> PRs per-session deduplication (1 PR record per exercise per session).
+        val todayPrCount = todaySets
+            .filter { it.set.isWeightPr || it.set.isRepPr || it.set.isE1rmPr }
+            .map { it.set.exerciseId }
+            .distinct()
+            .size
         val todayExerciseIds = todaySets.map { it.set.exerciseId }.toSet()
 
         if (todayExerciseIds.isEmpty()) {

@@ -16,12 +16,12 @@ import androidx.compose.ui.unit.sp
  */
 object RepsColors {
     val Canvas = Color(0xFF090B0E)
-    val Surface = Color(0xFF12151C)
-    val SurfaceRaised = Color(0xFF181C26)
-    val InputSurface = Color(0xFF1A1F2B)
+    val Surface = Color(0xFF141821)
+    val SurfaceRaised = Color(0xFF1B202C)
+    val InputSurface = Color(0xFF1C222F)
     val NavBarSurface = Color(0xFF0E1117)
-    val Border = Color(0xFF222836)
-    val BorderStrong = Color(0xFF333D52)
+    val Border = Color(0xFF1E2432)
+    val BorderStrong = Color(0xFF2F384B)
 
     val TextPrimary = Color(0xFFF3F6FA)
     val TextSecondary = Color(0xFF9BA4B5)

@@ -662,6 +662,11 @@ fun RepsNavShell(
                                 launchSingleTop = true
                             }
                         },
+                        onOpenSyncSettings = {
+                            navController.navigate(RepsRoutes.SYNC) {
+                                launchSingleTop = true
+                            }
+                        },
                         onFinishWorkout = onFinishWorkout,
                     )
                 }
@@ -692,7 +697,6 @@ fun RepsNavShell(
                         barbellWeightKg = uiState.persistedSyncState?.barbellWeightKg ?: 20.0,
                         onSelectDate = { nextDate ->
                             routeDateEpoch = nextDate.toEpochDay()
-                            onSelectDate(nextDate)
                         },
                         onSelectExercise = onSelectExercise,
                         onAddExerciseToDate = onAddExerciseToDate,
@@ -725,6 +729,11 @@ fun RepsNavShell(
                                 launchSingleTop = true
                             }
                         },
+                        onOpenSyncSettings = {
+                            navController.navigate(RepsRoutes.SYNC) {
+                                launchSingleTop = true
+                            }
+                        },
                         onFinishWorkout = onFinishWorkout,
                     )
                 }
@@ -735,13 +744,11 @@ fun RepsNavShell(
                         allSets = allSets,
                         selectedDate = uiState.selectedDate,
                         onOpenInLog = { date ->
-                            onSelectDate(date)
                             navController.navigate(RepsRoutes.logDate(date)) {
                                 launchSingleTop = true
                             }
                         },
                         onOpenExerciseInLog = { date, exerciseId ->
-                            onSelectDate(date)
                             onSelectExercise(date, exerciseId)
                             navController.navigate(RepsRoutes.logDate(date)) {
                                 launchSingleTop = true
@@ -794,7 +801,6 @@ fun RepsNavShell(
                             }
                         },
                         onOpenDateInLog = { date, exId ->
-                            onSelectDate(date)
                             onSelectExercise(date, exId)
                             navController.navigate(RepsRoutes.logDate(date)) {
                                 launchSingleTop = true

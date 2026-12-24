@@ -160,11 +160,11 @@ class VerticalReorderState(
         val target: LazyListItemInfo? = if (draggingOffsetY > 0f) {
             visible
                 .filter { it.index > current.index }
-                .lastOrNull { draggedCenter > it.offset + it.size / 2f }
+                .lastOrNull { draggedBottom > it.offset + it.size * 0.45f }
         } else if (draggingOffsetY < 0f) {
             visible
                 .filter { it.index < current.index }
-                .firstOrNull { draggedCenter < it.offset + it.size / 2f }
+                .firstOrNull { draggedTop < it.offset + it.size * 0.55f }
         } else {
             null
         }
@@ -267,7 +267,9 @@ fun DragHandleButton(
             .onGloballyPositioned { coordinates = it }
             .pointerInput(itemKey, state) {
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // Capture on Initial pass so ModalBottomSheet, LazyColumn, and parent combinedClickable
+                    // never steal immediate 0ms drags started on the dedicated 48.dp grip handle.
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     down.consume()
                     val startCoords = coordinates
                     var lastWindowY = if (startCoords != null && startCoords.isAttached) {
@@ -278,7 +280,7 @@ fun DragHandleButton(
                     state.startDrag(itemKey)
                     try {
                         while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (change.changedToUpIgnoreConsumed() || !change.pressed) {
                                 change.consume()
@@ -616,25 +618,9 @@ fun ContextActionSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = RepsColors.Surface,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(RepsColors.BorderStrong),
-                )
-            }
-        },
     ) {
         ContextActionSheetContent(
             title = title,
@@ -658,7 +644,7 @@ fun ContextActionSheetContent(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
-            .padding(bottom = 18.dp),
+            .padding(top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
@@ -667,6 +653,7 @@ fun ContextActionSheetContent(
             color = RepsColors.TextPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp),
         )
         if (!subtitle.isNullOrBlank()) {
             TabularText(
@@ -674,6 +661,7 @@ fun ContextActionSheetContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = RepsColors.TextMuted,
                 maxLines = 2,
+                modifier = Modifier.padding(horizontal = 10.dp),
             )
         }
         Spacer(modifier = Modifier.height(10.dp))

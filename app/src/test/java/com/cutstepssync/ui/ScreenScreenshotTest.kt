@@ -413,7 +413,7 @@ class ScreenScreenshotTest {
                                     ),
                                     com.cutstepssync.ui.components.ContextActionItem(
                                         label = "Add / Edit Note",
-                                        subtitle = "Attach a cue or note to this set",
+                                        subtitle = "Attach a note to this set",
                                         onClick = {},
                                     ),
                                     com.cutstepssync.ui.components.ContextActionItem(

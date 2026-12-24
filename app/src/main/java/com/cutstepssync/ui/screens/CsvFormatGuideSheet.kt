@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cutstepssync.ui.components.RepsModalBottomSheet
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
 
@@ -154,11 +155,9 @@ fun CsvFormatGuideModalSheet(
     onImportTab: ((CsvFormatTab) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    RepsModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = RepsColors.Surface,
-        dragHandle = { SheetDragHandle() },
     ) {
         CsvFormatGuideSheetContent(
             initialTab = initialTab,
@@ -326,17 +325,15 @@ fun CsvFormatGuideSheetContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val isCopied = copiedTab == activeTab
-            Button(
+            val canImportHere = onImportTab != null && activeTab in importableTabs
+            OutlinedButton(
                 onClick = {
                     clipboard.setText(AnnotatedString(activeTab.sampleCsv))
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     copiedTab = activeTab
                 },
                 shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = RepsColors.Accent,
-                    contentColor = RepsColors.OnAccent,
-                ),
+                border = BorderStroke(1.dp, if (isCopied) RepsColors.Gain else RepsColors.BorderStrong),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp),
@@ -344,26 +341,31 @@ fun CsvFormatGuideSheetContent(
                 Icon(
                     imageVector = if (isCopied) Icons.Rounded.Check else RepsIcons.ContentCopy,
                     contentDescription = null,
+                    tint = if (isCopied) RepsColors.Gain else RepsColors.TextPrimary,
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isCopied) "Sample Copied" else "Copy Sample CSV",
-                    fontWeight = FontWeight.SemiBold,
+                    color = if (isCopied) RepsColors.Gain else RepsColors.TextPrimary,
+                    fontWeight = FontWeight.Medium,
                 )
             }
-            if (onImportTab != null && activeTab in importableTabs) {
-                OutlinedButton(
+            if (canImportHere) {
+                Button(
                     onClick = {
                         onDismiss()
-                        onImportTab(activeTab)
+                        onImportTab!!(activeTab)
                     },
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, RepsColors.BorderStrong),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RepsColors.Accent,
+                        contentColor = RepsColors.OnAccent,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("Import", color = RepsColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Text("Import", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

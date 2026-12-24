@@ -34,7 +34,7 @@ class StepsSyncCoordinator(
         if (!status.hasReadSteps) {
             return recordFailure(
                 timestampMs = timestampMs,
-                message = "Missing Health Connect READ_STEPS permission.",
+                message = "Health Connect step access not granted yet.",
                 retryable = false,
             )
         }
