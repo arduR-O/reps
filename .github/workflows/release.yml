@@ -1,0 +1,68 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Run unit tests & build release APK
+        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Prepare release artifacts
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/Reps-${TAG}.apk"
+          (cd release-assets && sha256sum "Reps-${TAG}.apk" > "Reps-${TAG}.apk.sha256")
+          ls -lh release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s\n' \
+            "Prebuilt offline-first APK for Reps (${RELEASE_TAG})." \
+            "" \
+            "- No webhook URL or token is baked into this APK — configure your own under **Settings -> Sync Webhook** if needed." \
+            "- Signed with an ephemeral debug keystore; export a ZIP backup under **Settings -> Data & Backup** before reinstalling a newer release." \
+            > release-assets/notes.md
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "release-assets/Reps-${RELEASE_TAG}.apk" "release-assets/Reps-${RELEASE_TAG}.apk.sha256" --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              "release-assets/Reps-${RELEASE_TAG}.apk" \
+              "release-assets/Reps-${RELEASE_TAG}.apk.sha256" \
+              --title "Reps ${RELEASE_TAG}" \
+              --notes-file release-assets/notes.md
+          fi

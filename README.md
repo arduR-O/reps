@@ -4,6 +4,10 @@ Offline-first Android strength, body, and sleep tracker written in Kotlin + Jetp
 
 > **Note:** This is a niche personal project built around my own gym workflow, FitNotes history, Google Sheets webhook, and phone (OnePlus 15R). I am not planning to generalize it, add accounts/cloud sync, or take feature requests—it is open-sourced purely as a reference or in case someone else's setup happens to match.
 
+## Download
+
+Prebuilt APKs (~4.3 MB, Android 9+ / API 28+, no baked-in webhook credentials) are published on the [**Releases**](https://github.com/arduR-O/reps/releases/latest) page.
+
 ## Screenshots
 
 <p align="center">
