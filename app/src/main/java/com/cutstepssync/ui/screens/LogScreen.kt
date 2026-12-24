@@ -134,6 +134,7 @@ fun LogScreen(
     isSyncingWorkouts: Boolean,
     isLoggingSet: Boolean = false,
     barbellWeightKg: Double = 20.0,
+    availablePlatesKg: List<Double> = com.cutstepssync.PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG,
     allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
     activeTemplateNameByDate: Map<String, String> = emptyMap(),
     onSelectDate: (LocalDate) -> Unit,
@@ -160,6 +161,7 @@ fun LogScreen(
     onImportTemplatesCsv: () -> Unit = {},
     onExportTemplatesCsv: () -> Unit = {},
     onSetBarbellWeightKg: ((Double) -> Unit)? = null,
+    onSetAvailablePlatesKg: ((List<Double>) -> Unit)? = null,
     onLogSet: (
         date: LocalDate,
         exerciseId: Long,
@@ -247,7 +249,7 @@ fun LogScreen(
     var showQueueManagerSheet by remember { mutableStateOf(false) }
     var queueManagerInlineUndo by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var showFinishSheet by remember { mutableStateOf(false) }
-    var plateCalcWeightKg by remember { mutableStateOf<Double?>(null) }
+    var plateCalcRequest by remember { mutableStateOf<Pair<Double, (Double) -> Unit>?>(null) }
     var editingSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
     var commentingSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
     var notesExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
@@ -486,7 +488,7 @@ fun LogScreen(
                 onOpenExerciseStats = onOpenExerciseStats,
                 onOpenEditExercise = { ex -> editingExercise = ex },
                 onOpenExerciseNotes = { ex -> notesExercise = ex },
-                onOpenPlateCalc = { w -> plateCalcWeightKg = w },
+                onOpenPlateCalc = { w, onApply -> plateCalcRequest = w to onApply },
                 onOpenFinishSheet = { showFinishSheet = true },
                 isToday = pageDate == today,
                 onLogSet = { exId, w, r, d, du, dur, comment, onSaved ->
@@ -796,12 +798,15 @@ fun LogScreen(
         )
     }
 
-    plateCalcWeightKg?.let { weight ->
+    plateCalcRequest?.let { (weight, onApply) ->
         PlateCalculatorDialog(
             targetWeightKg = weight,
             defaultBarWeightKg = barbellWeightKg,
+            availablePlatesKg = availablePlatesKg,
             onSetBarbellWeightKg = onSetBarbellWeightKg,
-            onDismiss = { plateCalcWeightKg = null },
+            onSetAvailablePlatesKg = onSetAvailablePlatesKg,
+            onApplyWeightKg = onApply,
+            onDismiss = { plateCalcRequest = null },
         )
     }
 
@@ -889,7 +894,7 @@ private fun DayWorkoutPage(
     onOpenExerciseStats: (Long) -> Unit,
     onOpenEditExercise: (ExerciseEntity) -> Unit = {},
     onOpenExerciseNotes: (ExerciseEntity) -> Unit,
-    onOpenPlateCalc: (Double) -> Unit,
+    onOpenPlateCalc: (Double, (Double) -> Unit) -> Unit,
     onOpenFinishSheet: () -> Unit = {},
     isToday: Boolean = true,
     onLogSet: (
@@ -1295,13 +1300,13 @@ private fun DayWorkoutPage(
                         if (activeExercise.notes.isNotBlank()) {
                             Text(
                                 text = "Cue",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = RepsColors.Accent,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = RepsColors.TextSecondary,
                                 maxLines = 1,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(RepsColors.AccentSubtle)
-                                    .border(1.dp, RepsColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                    .background(RepsColors.SurfaceRaised)
+                                    .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(4.dp))
                                     .padding(horizontal = 6.dp, vertical = 1.dp),
                             )
                         }
@@ -1416,7 +1421,9 @@ private fun DayWorkoutPage(
                                     text = { Text("Plate Calculator") },
                                     onClick = {
                                         headerMenuExpanded = false
-                                        onOpenPlateCalc(parsedWeight ?: seedSet?.weightKg ?: 20.0)
+                                        onOpenPlateCalc(parsedWeight ?: seedSet?.weightKg ?: 20.0) { appliedKg ->
+                                            weightText = formatKgCompact(appliedKg)
+                                        }
                                     },
                                 )
                             }
@@ -2059,16 +2066,6 @@ private fun LoggedSetRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (hasPr) {
-                val isCardioOrTimed = exerciseType == ExerciseType.DISTANCE_TIME || exerciseType == ExerciseType.TIME
-                val prTag = when {
-                    set.isE1rmPr -> "1RM PR"
-                    set.isWeightPr -> if (isCardioOrTimed) "Dist PR" else "Weight PR"
-                    else -> if (isCardioOrTimed) "Time PR" else "Rep PR"
-                }
-                FlatPrTag(label = prTag)
-                Spacer(modifier = Modifier.width(2.dp))
-            }
             if (hasComment) {
                 IconButton(
                     onClick = onComment,
@@ -2081,6 +2078,15 @@ private fun LoggedSetRow(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            }
+            if (hasPr) {
+                val isCardioOrTimed = exerciseType == ExerciseType.DISTANCE_TIME || exerciseType == ExerciseType.TIME
+                val prTag = when {
+                    set.isE1rmPr -> "1RM PR"
+                    set.isWeightPr -> if (isCardioOrTimed) "Dist PR" else "Weight PR"
+                    else -> if (isCardioOrTimed) "Time PR" else "Rep PR"
+                }
+                FlatPrTag(label = prTag)
             }
             Box {
                 IconButton(

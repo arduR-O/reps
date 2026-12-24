@@ -251,12 +251,20 @@ object SleepInferenceEngine {
         return String.format(Locale.US, "%02d:%02d", normalized / 60, normalized % 60)
     }
 
-    /** Parse `HH:mm` into minutes from midnight (0..1439). */
+    /** Format minutes-from-midnight (0..1439) as FitNotes `HH:mm:00`. */
+    fun formatMinutesOfDayHms(minutes: Int?): String {
+        if (minutes == null) return "08:00:00"
+        val normalized = ((minutes % 1440) + 1440) % 1440
+        return String.format(Locale.US, "%02d:%02d:00", normalized / 60, normalized % 60)
+    }
+
+    /** Parse `HH:mm` or `HH:mm:ss` into minutes from midnight (0..1439). */
     fun parseMinutesOfDay(text: String): Int? {
         val parts = text.trim().split(":")
-        if (parts.size != 2) return null
+        if (parts.size !in 2..3) return null
         val h = parts[0].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
         val m = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+        if (parts.size == 3 && parts[2].toIntOrNull()?.takeIf { it in 0..59 } == null) return null
         return h * 60 + m
     }
 

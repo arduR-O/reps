@@ -115,16 +115,16 @@ Running (Treadmill),Cardio,DISTANCE_TIME,"",false
     ),
     BODY(
         label = "Body & Sleep",
-        requiredColumns = "Date (plus at least one measurement)",
-        optionalColumns = "Weight (kg), Waist (cm), Sleep (h), Sleep Start, Sleep End, Sleep Source, Notes",
+        requiredColumns = "Date (plus Weight/Waist/Sleep, OR FitNotes Measurement + Value)",
+        optionalColumns = "Weight Time, Waist (cm), Sleep (h), Sleep Start, Sleep End, Sleep Source, Notes",
         formatNotes = listOf(
-            "Date: YYYY-MM-DD. Weight (lbs) and Waist (in) headers are also accepted.",
-            "Sleep Start / End: 24h HH:mm (e.g. 23:40, 07:05). Sleep Source: MANUAL or AUTO.",
+            "Supports both Reps wide CSV and FitNotes BodyTracker CSV (Date,Time,Measurement,Value,Unit,Comment).",
+            "Weight Time & Sleep Start/End: 24h HH:mm (or HH:mm:ss). On multi-weigh-in FitNotes days, earliest morning wins.",
         ),
         sampleCsv = """
-Date,Weight (kg),Waist (cm),Sleep (h),Sleep Start,Sleep End,Sleep Source,Notes
-2026-12-22,76.4,82.3,7.5,23:35,07:05,MANUAL,"Morning fasted"
-2026-12-23,76.2,82.2,7.4,23:40,07:05,AUTO,""
+Date,Weight (kg),Weight Time,Waist (cm),Sleep (h),Sleep Start,Sleep End,Sleep Source,Notes
+2026-12-22,76.4,07:45,82.3,7.5,23:35,07:05,MANUAL,"Morning fasted"
+2026-12-23,76.2,07:50,82.2,7.4,23:40,07:05,AUTO,""
         """.trimIndent(),
     ),
     CONFIG(
@@ -132,15 +132,17 @@ Date,Weight (kg),Waist (cm),Sleep (h),Sleep Start,Sleep End,Sleep Source,Notes
         requiredColumns = "Key, Value",
         optionalColumns = "Description",
         formatNotes = listOf(
-            "Supported keys: barbell_weight_kg, sleep_target_hours, sleep_fall_asleep_offset_min, hc_write_back_enabled, webhook_url, webhook_token.",
-            "sleep_fall_asleep_offset_min accepts 0, 10, 15, or 20.",
+            "Supported keys: barbell_weight_kg, available_plates_kg, sleep_target_hours, sleep_fall_asleep_offset_min, theme_palette, hc_write_back_enabled, webhook_url, webhook_token.",
+            "sleep_fall_asleep_offset_min accepts 0 to 60. theme_palette accepts carbon, pitch, monochrome, or slate.",
             "Webhook URL must be public HTTPS (localhost and raw IPs are rejected).",
         ),
         sampleCsv = """
 Key,Value,Description
-barbell_weight_kg,20.0,Standard Olympic bar
+barbell_weight_kg,18.0,Gym barbell weight
+available_plates_kg,"25,20,15,10,5,2.5,1.25",Enabled plate denominations
 sleep_target_hours,7.5,Nightly sleep goal
 sleep_fall_asleep_offset_min,10,Minutes subtracted from screen-off block
+theme_palette,carbon,App color palette
 hc_write_back_enabled,false,Write sessions and weight to Health Connect
         """.trimIndent(),
     ),

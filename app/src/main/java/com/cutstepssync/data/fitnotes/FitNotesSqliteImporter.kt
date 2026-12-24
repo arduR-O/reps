@@ -6,6 +6,7 @@ import com.cutstepssync.data.csv.FitNotesCsv
 import com.cutstepssync.data.csv.FitNotesCsvRow
 import com.cutstepssync.data.db.BodyMetricEntity
 import com.cutstepssync.data.db.ExerciseType
+import com.cutstepssync.domain.sleep.SleepInferenceEngine
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -38,6 +39,7 @@ data class FitNotesBackupData(
     val commentsCount: Int,
     val bodyMetrics: List<BodyMetricEntity>,
     val templates: List<ImportedTemplateSpec>,
+    val defaultBarbellWeightKg: Double? = null,
 )
 
 data class SqliteImportSummary(
@@ -76,6 +78,7 @@ object FitNotesSqliteImporter {
             val sets = readTrainingLogs(sqlite, tables, exercisesById, commentsBundle.setComments, zoneId)
             val bodyMetrics = readBodyMetrics(sqlite, tables, commentsBundle.dayNotes, zoneId)
             val templates = readTemplates(sqlite, tables, exercisesById)
+            val defaultBarbellKg = readDefaultBarbellWeightKg(sqlite, tables)
 
             require(sets.isNotEmpty() || bodyMetrics.isNotEmpty() || templates.isNotEmpty() || exercisesById.isNotEmpty()) {
                 "No FitNotes workouts, body metrics, or routines found in this database."
@@ -128,6 +131,7 @@ object FitNotesSqliteImporter {
                 commentsCount = commentsImported,
                 bodyMetrics = bodyMetrics,
                 templates = templates,
+                defaultBarbellWeightKg = defaultBarbellKg,
             )
         }
     }
@@ -433,19 +437,40 @@ object FitNotesSqliteImporter {
         )
 
         if (typeTable != null && recordTable != null) {
+            val unitsById = mutableMapOf<Long, String>()
+            val unitTable = findTable(tables, "measurementunit", "measurement_unit", "measurement_units")
+            if (unitTable != null) {
+                val uCols = tableColumns(db, unitTable)
+                val uIdCol = findCol(uCols, "_id", "id")
+                val uShortCol = findCol(uCols, "short_name", "name", "unit")
+                if (uIdCol != null && uShortCol != null) {
+                    db.rawQuery("SELECT ${q(uIdCol)}, ${q(uShortCol)} FROM ${q(unitTable)}", null).use { c ->
+                        while (c.moveToNext()) {
+                            val id = c.getLongOrNull(0) ?: continue
+                            val short = c.getStringOrNull(1)?.trim().orEmpty()
+                            if (short.isNotEmpty()) unitsById[id] = short
+                        }
+                    }
+                }
+            }
+
             val typeCols = tableColumns(db, typeTable)
             val tIdCol = findCol(typeCols, "_id", "id", "measurement_id")
             val tNameCol = findCol(typeCols, "name", "title")
             val tUnitCol = findCol(typeCols, "unit", "unit_name", "units")
+            val tUnitIdCol = findCol(typeCols, "unit_id")
 
             val typesById = mutableMapOf<Long, Pair<String, String>>()
             if (tIdCol != null && tNameCol != null) {
-                val sel = listOfNotNull(tIdCol, tNameCol, tUnitCol)
+                val sel = listOfNotNull(tIdCol, tNameCol, tUnitCol, tUnitIdCol)
                 db.rawQuery("SELECT ${sel.joinToString(",") { q(it) }} FROM ${q(typeTable)}", null).use { c ->
                     while (c.moveToNext()) {
                         val id = c.getLongOrNull(0) ?: continue
                         val name = c.getStringOrNull(1)?.trim().orEmpty()
-                        val unit = if (tUnitCol != null) c.getStringOrNull(2)?.trim().orEmpty() else ""
+                        var nextCol = 2
+                        val rawUnit = if (tUnitCol != null) c.getStringOrNull(nextCol++)?.trim().orEmpty() else ""
+                        val unitFromId = if (tUnitIdCol != null) c.getLongOrNull(nextCol)?.let { unitsById[it] }.orEmpty() else ""
+                        val unit = rawUnit.ifEmpty { unitFromId }
                         if (name.isNotEmpty()) typesById[id] = name to unit
                     }
                 }
@@ -455,17 +480,25 @@ object FitNotesSqliteImporter {
             val rTypeCol = findCol(recCols, "measurement_id", "measurement_type_id", "type_id")
             val rDateCol = findCol(recCols, "date", "timestamp", "recorded_at")
             val rValCol = findCol(recCols, "value", "amount", "measurement")
+            val rTimeCol = findCol(recCols, "time", "recorded_time")
             val rNoteCol = findCol(recCols, "comment", "notes", "note")
 
             if (rTypeCol != null && rDateCol != null && rValCol != null) {
-                val sel = listOfNotNull(rTypeCol, rDateCol, rValCol, rNoteCol)
+                val sel = listOfNotNull(rTypeCol, rDateCol, rValCol, rTimeCol, rNoteCol)
+                val timeColPos = if (rTimeCol != null) sel.indexOf(rTimeCol) else -1
+                val noteColPos = if (rNoteCol != null) sel.indexOf(rNoteCol) else -1
                 db.rawQuery("SELECT ${sel.joinToString(",") { q(it) }} FROM ${q(recordTable)}", null).use { c ->
                     while (c.moveToNext()) {
                         val typeId = c.getLongOrNull(0) ?: continue
                         val (typeName, unit) = typesById[typeId] ?: continue
                         val date = normalizeDate(c.getFlexibleText(1), zoneId) ?: continue
                         val value = c.getDoubleOrNull(2) ?: continue
-                        val note = if (rNoteCol != null) c.getStringOrNull(3)?.trim().orEmpty() else ""
+                        val timeMin = if (timeColPos >= 0) {
+                            c.getStringOrNull(timeColPos)?.let(SleepInferenceEngine::parseMinutesOfDay)
+                        } else {
+                            null
+                        }
+                        val note = if (noteColPos >= 0) c.getStringOrNull(noteColPos)?.trim().orEmpty() else ""
 
                         val acc = byDate.getOrPut(date) { BodyMetricAccumulator(date) }
                         val lowerName = typeName.lowercase(Locale.ROOT)
@@ -473,11 +506,27 @@ object FitNotesSqliteImporter {
                         when {
                             lowerName.contains("weight") && !lowerName.contains("lift") -> {
                                 val kg = if (lowerUnit.contains("lb")) round2(value * LBS_TO_KG) else round2(value)
-                                if (kg.isFinite() && kg in 20.0..350.0) acc.weightKg = kg
+                                if (kg.isFinite() && kg in 20.0..350.0) {
+                                    val existingTime = acc.weightTimeMinutes
+                                    val shouldReplace = acc.weightKg == null ||
+                                        (timeMin != null && (existingTime == null || timeMin < existingTime))
+                                    if (shouldReplace) {
+                                        acc.weightKg = kg
+                                        acc.weightTimeMinutes = timeMin
+                                    }
+                                }
                             }
                             lowerName.contains("waist") -> {
                                 val cm = if (lowerUnit.contains("in")) round2(value * INCH_TO_CM) else round2(value)
-                                if (cm.isFinite() && cm in 30.0..300.0) acc.waistCm = cm
+                                if (cm.isFinite() && cm in 30.0..300.0) {
+                                    val existingTime = acc.waistTimeMinutes
+                                    val shouldReplace = acc.waistCm == null ||
+                                        (timeMin != null && (existingTime == null || timeMin < existingTime))
+                                    if (shouldReplace) {
+                                        acc.waistCm = cm
+                                        acc.waistTimeMinutes = timeMin
+                                    }
+                                }
                             }
                             lowerName.contains("sleep") -> {
                                 val hrs = round2(value)
@@ -501,11 +550,13 @@ object FitNotesSqliteImporter {
             val sleepStartCol = findCol(cols, "sleep_start_minutes", "sleepstartminutes")
             val sleepEndCol = findCol(cols, "sleep_end_minutes", "sleependminutes")
             val sleepSourceCol = findCol(cols, "sleep_source", "sleepsource")
+            val weightTimeCol = findCol(cols, "weight_time_minutes", "weighttimeminutes")
+            val waistTimeCol = findCol(cols, "waist_time_minutes", "waisttimeminutes")
             val notesCol = findCol(cols, "notes", "comment")
             if (dateCol != null) {
                 val sel = listOfNotNull(
                     dateCol, weightCol, waistCol, sleepCol,
-                    sleepStartCol, sleepEndCol, sleepSourceCol, notesCol,
+                    sleepStartCol, sleepEndCol, sleepSourceCol, weightTimeCol, waistTimeCol, notesCol,
                 ).distinct()
                 fun idx(cName: String?): Int = if (cName == null) -1 else sel.indexOf(cName)
                 db.rawQuery("SELECT ${sel.joinToString(",") { q(it) }} FROM ${q(flatTable)}", null).use { c ->
@@ -535,6 +586,12 @@ object FitNotesSqliteImporter {
                                 if (src == "AUTO" || src == "MANUAL") acc.sleepSource = src
                             }
                         }
+                        if (idx(weightTimeCol) >= 0) {
+                            c.getIntOrNull(idx(weightTimeCol))?.takeIf { it in 0..1439 }?.let { acc.weightTimeMinutes = it }
+                        }
+                        if (idx(waistTimeCol) >= 0) {
+                            c.getIntOrNull(idx(waistTimeCol))?.takeIf { it in 0..1439 }?.let { acc.waistTimeMinutes = it }
+                        }
                         if (idx(notesCol) >= 0) {
                             c.getStringOrNull(idx(notesCol))?.trim()?.takeIf { it.isNotEmpty() }?.let(acc.notes::add)
                         }
@@ -562,8 +619,34 @@ object FitNotesSqliteImporter {
                     sleepStartMinutes = acc.sleepStartMinutes,
                     sleepEndMinutes = acc.sleepEndMinutes,
                     sleepSource = acc.sleepSource,
+                    weightTimeMinutes = acc.weightTimeMinutes,
+                    waistTimeMinutes = acc.waistTimeMinutes,
                 )
             }
+    }
+
+    private fun readDefaultBarbellWeightKg(
+        db: SQLiteDatabase,
+        tables: Map<String, String>,
+    ): Double? {
+        val barbellTable = findTable(tables, "barbell", "barbells") ?: return null
+        val cols = tableColumns(db, barbellTable)
+        val weightCol = findCol(cols, "weight") ?: return null
+        val unitCol = findCol(cols, "unit")
+        val exerciseIdCol = findCol(cols, "exercise_id")
+        val sel = listOfNotNull(weightCol, unitCol, exerciseIdCol)
+        db.rawQuery("SELECT ${sel.joinToString(",") { q(it) }} FROM ${q(barbellTable)}", null).use { c ->
+            while (c.moveToNext()) {
+                val w = c.getDoubleOrNull(0) ?: continue
+                var col = 1
+                val unit = if (unitCol != null) c.getIntOrNull(col++) ?: 0 else 0
+                val exId = if (exerciseIdCol != null) c.getLongOrNull(col) ?: 0L else 0L
+                if (unit == 0 && exId == 0L && w in 5.0..50.0) {
+                    return round2(w)
+                }
+            }
+        }
+        return null
     }
 
     private fun readTemplates(
@@ -691,6 +774,8 @@ object FitNotesSqliteImporter {
         var sleepStartMinutes: Int? = null,
         var sleepEndMinutes: Int? = null,
         var sleepSource: String = "MANUAL",
+        var weightTimeMinutes: Int? = null,
+        var waistTimeMinutes: Int? = null,
         val notes: MutableList<String> = mutableListOf(),
     )
 

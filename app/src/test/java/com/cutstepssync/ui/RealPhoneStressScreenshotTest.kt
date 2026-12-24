@@ -403,7 +403,7 @@ class RealPhoneStressScreenshotTest {
         }
         composeRule.onNodeWithText("Sleep Settings").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("20 min").performScrollTo()
+        composeRule.onNodeWithText("15 min").performScrollTo()
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/stress09_sleep_settings_125x.png")
     }

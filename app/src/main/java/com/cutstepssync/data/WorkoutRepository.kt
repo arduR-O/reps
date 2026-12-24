@@ -24,6 +24,7 @@ import com.cutstepssync.data.sleep.AndroidSleepDataSource
 import com.cutstepssync.data.sync.HealthConnectWriter
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
 import com.cutstepssync.domain.sleep.InferredSleep
+import com.cutstepssync.domain.sleep.SleepInferenceEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -494,13 +495,16 @@ class WorkoutRepository(
     }
 
     /**
-     * Set exact weight and waist measurements for [date] while preserving existing sleep and notes.
-     * Supports clearing either or both body fields; removes the Room row if all fields become empty.
+     * Set exact weight and waist measurements (plus optional weigh-in time) for [date] while preserving
+     * existing sleep and notes. Auto-stamps current local time when logging a new weight if none is given.
      */
     suspend fun updateBodyCheckInLocal(
         date: String,
         weightKg: Double?,
         waistCm: Double?,
+        weightTimeMinutes: Int? = null,
+        waistTimeMinutes: Int? = null,
+        nowMinutes: Int = java.time.LocalTime.now().let { it.hour * 60 + it.minute },
     ): BodyMetricEntity? = withContext(Dispatchers.IO) {
         db.withTransaction {
             val existing = bodyMetricDao.getByDate(date)
@@ -510,17 +514,41 @@ class WorkoutRepository(
                     bodyMetricDao.delete(existing)
                     return@withTransaction null
                 }
-                val cleared = existing.copy(weightKg = null, waistCm = null)
+                val cleared = existing.copy(
+                    weightKg = null,
+                    waistCm = null,
+                    weightTimeMinutes = null,
+                    waistTimeMinutes = null,
+                )
                 bodyMetricDao.upsert(cleared)
                 return@withTransaction cleared
             }
+            val resolvedWeightTime = when {
+                weightKg == null -> null
+                weightTimeMinutes != null -> weightTimeMinutes.coerceIn(0, 1439)
+                existing?.weightTimeMinutes != null -> existing.weightTimeMinutes
+                else -> nowMinutes.coerceIn(0, 1439)
+            }
+            val resolvedWaistTime = when {
+                waistCm == null -> null
+                waistTimeMinutes != null -> waistTimeMinutes.coerceIn(0, 1439)
+                existing?.waistTimeMinutes != null -> existing.waistTimeMinutes
+                else -> resolvedWeightTime ?: nowMinutes.coerceIn(0, 1439)
+            }
             val updated = if (existing != null) {
-                existing.copy(weightKg = weightKg, waistCm = waistCm)
+                existing.copy(
+                    weightKg = weightKg,
+                    waistCm = waistCm,
+                    weightTimeMinutes = resolvedWeightTime,
+                    waistTimeMinutes = resolvedWaistTime,
+                )
             } else {
                 BodyMetricEntity(
                     date = date,
                     weightKg = weightKg,
                     waistCm = waistCm,
+                    weightTimeMinutes = resolvedWeightTime,
+                    waistTimeMinutes = resolvedWaistTime,
                 )
             }
             bodyMetricDao.upsert(updated)
@@ -599,6 +627,10 @@ class WorkoutRepository(
                 weightKg = toSave.weightKg,
                 waistCm = toSave.waistCm,
                 sleepHours = toSave.sleepHours,
+                weightTime = toSave.weightTimeMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
+                sleepStart = toSave.sleepStartMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
+                sleepEnd = toSave.sleepEndMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
+                sleepSource = if (toSave.sleepHours != null) toSave.sleepSource else null,
             )
             val msg = "HTTP ${response.httpCode} — ${response.responseBody}$hcNote"
             syncPreferences.saveBodySyncResult(
@@ -672,6 +704,10 @@ class WorkoutRepository(
                     weightKg = written.weightKg,
                     waistCm = written.waistCm,
                     sleepHours = written.sleepHours,
+                    weightTime = written.weightTimeMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
+                    sleepStart = written.sleepStartMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
+                    sleepEnd = written.sleepEndMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
+                    sleepSource = if (written.sleepHours != null) written.sleepSource else null,
                 )
                 syncPreferences.saveBodySyncResult(
                     timestampMs = System.currentTimeMillis(),
@@ -829,9 +865,14 @@ class WorkoutRepository(
         RepsCsvSchemas.exportExercises(exerciseDao.getAllOnce())
     }
 
-    /** Export all body and sleep metrics as CSV. */
+    /** Export all body and sleep metrics as Reps wide CSV. */
     suspend fun exportBodyMetricsCsv(): String = withContext(Dispatchers.IO) {
         RepsCsvSchemas.exportBodyMetrics(bodyMetricDao.getAllMetricsOnce())
+    }
+
+    /** Export all body weight and waist readings in exact FitNotes BodyTracker CSV format. */
+    suspend fun exportFitNotesBodyTrackerCsv(): String = withContext(Dispatchers.IO) {
+        RepsCsvSchemas.exportFitNotesBodyTracker(bodyMetricDao.getAllMetricsOnce())
     }
 
     /** Export all non-secret user-configurable app settings as CSV (omits webhook token). */
@@ -839,8 +880,9 @@ class WorkoutRepository(
         RepsCsvSchemas.exportAppConfig(syncPreferences.load(), includeSecrets = false)
     }
 
-    /** Export all 5 CSV schemas into one ZIP (omits secret webhook_token and webhook_url from portable backups). */
+    /** Export all CSV schemas (including FitNotes BodyTracker CSV) into one portable ZIP. */
     suspend fun exportAllCsvZip(outputStream: OutputStream) = withContext(Dispatchers.IO) {
+        val allMetrics = bodyMetricDao.getAllMetricsOnce()
         val bundle = CsvBundleFiles(
             configCsv = RepsCsvSchemas.exportAppConfig(
                 syncPreferences.load(),
@@ -850,7 +892,8 @@ class WorkoutRepository(
             exercisesCsv = RepsCsvSchemas.exportExercises(exerciseDao.getAllOnce()),
             templatesCsv = RepsCsvSchemas.exportTemplates(templateDao.getTemplatesWithExercisesOnce()),
             workoutsCsv = FitNotesCsv.export(setDao.getAllSetsWithExerciseOnce().map { it.toFitNotesRow() }),
-            bodyMetricsCsv = RepsCsvSchemas.exportBodyMetrics(bodyMetricDao.getAllMetricsOnce()),
+            bodyMetricsCsv = RepsCsvSchemas.exportBodyMetrics(allMetrics),
+            fitNotesBodyTrackerCsv = RepsCsvSchemas.exportFitNotesBodyTracker(allMetrics),
         )
         RepsCsvSchemas.writeCsvZipBundle(outputStream, bundle)
     }
@@ -1069,6 +1112,8 @@ class WorkoutRepository(
                         weightKg = row.weightKg ?: existing.weightKg,
                         waistCm = row.waistCm ?: existing.waistCm,
                         notes = row.notes ?: existing.notes,
+                        weightTimeMinutes = row.weightTimeMinutes ?: existing.weightTimeMinutes,
+                        waistTimeMinutes = row.waistTimeMinutes ?: existing.waistTimeMinutes,
                         sleepHours = if (canApplySleep) row.sleepHours else existing.sleepHours,
                         sleepStartMinutes = when {
                             !canApplySleep -> existing.sleepStartMinutes
@@ -1122,6 +1167,19 @@ class WorkoutRepository(
                         ignored++
                     }
                 }
+                RepsCsvSchemas.KEY_AVAILABLE_PLATES_KG -> {
+                    val parsedPlates = value.split(',', ';', ' ')
+                        .mapNotNull { it.trim().toDoubleOrNull() }
+                        .filter { it.isFinite() && it in 0.25..50.0 }
+                        .distinct()
+                        .sortedDescending()
+                    if (parsedPlates.isNotEmpty()) {
+                        syncPreferences.setAvailablePlatesKg(parsedPlates)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
                 RepsCsvSchemas.KEY_SLEEP_TARGET_HOURS -> {
                     val hours = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 4.0..12.0 }
                     if (hours != null) {
@@ -1132,9 +1190,18 @@ class WorkoutRepository(
                     }
                 }
                 RepsCsvSchemas.KEY_SLEEP_OFFSET_MIN -> {
-                    val mins = value.toIntOrNull()?.takeIf { it in listOf(0, 10, 15, 20) }
+                    val mins = value.toIntOrNull()?.takeIf { it in 0..60 }
                     if (mins != null) {
                         syncPreferences.setSleepFallAsleepOffsetMinutes(mins)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_THEME_PALETTE -> {
+                    val normalized = value.trim().lowercase(Locale.ROOT)
+                    if (normalized in setOf("carbon", "pitch", "monochrome", "slate")) {
+                        syncPreferences.setThemePaletteId(normalized)
                         applied++
                     } else {
                         ignored++
@@ -1568,6 +1635,8 @@ class WorkoutRepository(
                             },
                             sleepSource = if (shouldImportSleep) metric.sleepSource else existing.sleepSource,
                             notes = metric.notes ?: existing.notes,
+                            weightTimeMinutes = metric.weightTimeMinutes ?: existing.weightTimeMinutes,
+                            waistTimeMinutes = metric.waistTimeMinutes ?: existing.waistTimeMinutes,
                         )
                     }
                     if (existing == null || merged != existing) {
@@ -1620,6 +1689,10 @@ class WorkoutRepository(
                     importedTemplates = importedTemplates,
                     totalPrsFlagged = totalPrs,
                 )
+            }.also {
+                backup.defaultBarbellWeightKg?.let { barKg ->
+                    syncPreferences.setBarbellWeightKg(barKg)
+                }
             }
         }
 

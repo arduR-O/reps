@@ -79,6 +79,7 @@ data class CsvBundleFiles(
     val templatesCsv: String?,
     val workoutsCsv: String?,
     val bodyMetricsCsv: String?,
+    val fitNotesBodyTrackerCsv: String? = null,
 )
 
 /**
@@ -90,12 +91,16 @@ object RepsCsvSchemas {
         "Template,Exercise,Category,Exercise Type,Sort Order,Target Sets,Target Reps,Accent Color,Last Used Date"
     const val EXERCISES_HEADER = "Exercise,Category,Type,Notes,Archived"
     const val BODY_METRICS_HEADER =
-        "Date,Weight (kg),Waist (cm),Sleep (h),Sleep Start,Sleep End,Sleep Source,Notes"
+        "Date,Weight (kg),Weight Time,Waist (cm),Sleep (h),Sleep Start,Sleep End,Sleep Source,Notes"
+    const val FITNOTES_BODY_TRACKER_HEADER =
+        "Date,Time,Measurement,Value,Unit,Comment"
     const val APP_CONFIG_HEADER = "Key,Value,Description"
 
     const val KEY_BARBELL_WEIGHT_KG = "barbell_weight_kg"
+    const val KEY_AVAILABLE_PLATES_KG = "available_plates_kg"
     const val KEY_SLEEP_TARGET_HOURS = "sleep_target_hours"
     const val KEY_SLEEP_OFFSET_MIN = "sleep_fall_asleep_offset_min"
+    const val KEY_THEME_PALETTE = "theme_palette"
     const val KEY_HC_WRITE_BACK = "hc_write_back_enabled"
     const val KEY_WEBHOOK_URL = "webhook_url"
     const val KEY_WEBHOOK_TOKEN = "webhook_token"
@@ -120,6 +125,8 @@ object RepsCsvSchemas {
                 DetectedCsvKind.APP_CONFIG
             "date" in headers && ("exercise" in headers || "exercise name" in headers) ->
                 DetectedCsvKind.WORKOUTS
+            "date" in headers && "measurement" in headers && "value" in headers ->
+                DetectedCsvKind.BODY_METRICS
             "date" in headers && (
                 "weight (kg)" in headers ||
                     "weight kg" in headers ||
@@ -319,7 +326,7 @@ object RepsCsvSchemas {
         return ExerciseCsvParseResult(rows = rows, skippedLines = skipped)
     }
 
-    // --- Body & Sleep Metrics CSV ---
+    // --- Body & Sleep Metrics CSV (Reps Wide + FitNotes BodyTracker Long) ---
 
     fun exportBodyMetrics(metrics: List<BodyMetricEntity>): String = buildString {
         appendLine(BODY_METRICS_HEADER)
@@ -327,6 +334,8 @@ object RepsCsvSchemas {
             append(FitNotesCsv.csvField(m.date))
             append(',')
             append(m.weightKg?.takeIf { it.isFinite() }?.let { formatOneOrTwo(it) }.orEmpty())
+            append(',')
+            append(if (m.weightKg != null) m.weightTimeMinutes?.let(SleepInferenceEngine::formatMinutesOfDay).orEmpty() else "")
             append(',')
             append(m.waistCm?.takeIf { it.isFinite() }?.let { formatOneOrTwo(it) }.orEmpty())
             append(',')
@@ -340,6 +349,35 @@ object RepsCsvSchemas {
             append(',')
             append(FitNotesCsv.csvField(m.notes.orEmpty()))
             append('\n')
+        }
+    }
+
+    /** Export weight and waist readings in exact FitNotes BodyTracker CSV format (`Date,Time,Measurement,Value,Unit,Comment`). */
+    fun exportFitNotesBodyTracker(metrics: List<BodyMetricEntity>): String = buildString {
+        appendLine(FITNOTES_BODY_TRACKER_HEADER)
+        metrics.sortedBy { it.date }.forEach { m ->
+            val cleanNote = m.notes.orEmpty().trim()
+            val quotedNote = "\"${cleanNote.replace("\"", "\"\"")}\""
+            if (m.weightKg != null && m.weightKg.isFinite()) {
+                append(FitNotesCsv.csvField(m.date))
+                append(',')
+                append(SleepInferenceEngine.formatMinutesOfDayHms(m.weightTimeMinutes))
+                append(",Bodyweight,")
+                append(formatOneOrTwo(m.weightKg))
+                append(",kgs,")
+                append(quotedNote)
+                append('\n')
+            }
+            if (m.waistCm != null && m.waistCm.isFinite()) {
+                append(FitNotesCsv.csvField(m.date))
+                append(',')
+                append(SleepInferenceEngine.formatMinutesOfDayHms(m.waistTimeMinutes ?: m.weightTimeMinutes))
+                append(",Waist,")
+                append(formatOneOrTwo(m.waistCm))
+                append(",cm,")
+                append(if (m.weightKg == null) quotedNote else "\"\"")
+                append('\n')
+            }
         }
     }
 
@@ -364,10 +402,16 @@ object RepsCsvSchemas {
                 "notes" to 7,
             )
         }
+
+        if (hasHeader && "measurement" in headerMap && "value" in headerMap) {
+            return parseFitNotesBodyTracker(records.drop(1), headerMap)
+        }
+
         val dataRows = if (hasHeader) records.drop(1) else records
 
         val dateIdx = colIndex(headerMap, "date")
         val weightKgIdx = colIndex(headerMap, "weight (kg)", "weight kg", "weight")
+        val weightTimeIdx = colIndex(headerMap, "weight time", "time", "weigh-in time")
         val weightLbsIdx = colIndex(headerMap, "weight (lbs)", "weight lbs")
         val waistCmIdx = colIndex(headerMap, "waist (cm)", "waist cm", "waist")
         val waistInIdx = colIndex(headerMap, "waist (in)", "waist in")
@@ -390,6 +434,7 @@ object RepsCsvSchemas {
             val weightKg = fields.cell(weightKgIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it in 20.0..350.0 }
                 ?: fields.cell(weightLbsIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
                     ?.let { round2(it * LBS_TO_KG) }?.takeIf { it in 20.0..350.0 }
+            val weightTime = fields.cell(weightTimeIdx).takeIf { it.isNotEmpty() }?.let(SleepInferenceEngine::parseMinutesOfDay)
             val waistCm = fields.cell(waistCmIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it in 30.0..300.0 }
                 ?: fields.cell(waistInIdx).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
                     ?.let { round2(it * INCH_TO_CM) }?.takeIf { it in 30.0..300.0 }
@@ -420,10 +465,113 @@ object RepsCsvSchemas {
                     sleepStartMinutes = if (sleepStart != null && sleepEnd != null) sleepStart else null,
                     sleepEndMinutes = if (sleepStart != null && sleepEnd != null) sleepEnd else null,
                     sleepSource = sleepSource,
+                    weightTimeMinutes = if (weightKg != null) weightTime else null,
                 ),
             )
         }
 
+        return BodyMetricCsvParseResult(rows = rows, skippedLines = skipped)
+    }
+
+    private fun parseFitNotesBodyTracker(
+        dataRows: List<List<String>>,
+        headerMap: Map<String, Int>,
+    ): BodyMetricCsvParseResult {
+        val dateIdx = colIndex(headerMap, "date")
+        val timeIdx = colIndex(headerMap, "time")
+        val measIdx = colIndex(headerMap, "measurement")
+        val valIdx = colIndex(headerMap, "value")
+        val unitIdx = colIndex(headerMap, "unit")
+        val noteIdx = colIndex(headerMap, "comment", "notes", "note")
+
+        class DayAcc(
+            val date: String,
+            var weightKg: Double? = null,
+            var weightTimeMinutes: Int? = null,
+            var waistCm: Double? = null,
+            var waistTimeMinutes: Int? = null,
+            var sleepHours: Double? = null,
+            val notes: MutableList<String> = mutableListOf(),
+        )
+
+        val byDate = linkedMapOf<String, DayAcc>()
+        var skipped = 0
+
+        dataRows.forEach { fields ->
+            val date = fields.cell(dateIdx)
+            if (date.isEmpty() || runCatching { LocalDate.parse(date) }.isFailure) {
+                skipped++
+                return@forEach
+            }
+            val measurement = fields.cell(measIdx).lowercase(Locale.ROOT)
+            val value = fields.cell(valIdx).toDoubleOrNull()?.takeIf { it.isFinite() }
+            if (measurement.isEmpty() || value == null) {
+                skipped++
+                return@forEach
+            }
+            val timeMin = fields.cell(timeIdx).takeIf { it.isNotEmpty() }?.let(SleepInferenceEngine::parseMinutesOfDay)
+            val unit = fields.cell(unitIdx).lowercase(Locale.ROOT)
+            val comment = fields.cell(noteIdx)
+
+            val acc = byDate.getOrPut(date) { DayAcc(date) }
+            var matched = false
+            when {
+                measurement.contains("weight") && !measurement.contains("lift") -> {
+                    val kg = if (unit.contains("lb")) round2(value * LBS_TO_KG) else round2(value)
+                    if (kg in 20.0..350.0) {
+                        // Prefer earliest morning reading when multiple weigh-ins exist on the same date.
+                        val existingTime = acc.weightTimeMinutes
+                        val shouldReplace = acc.weightKg == null ||
+                            (timeMin != null && (existingTime == null || timeMin < existingTime))
+                        if (shouldReplace) {
+                            acc.weightKg = kg
+                            acc.weightTimeMinutes = timeMin
+                        }
+                        matched = true
+                    }
+                }
+                measurement.contains("waist") -> {
+                    val cm = if (unit.contains("in")) round2(value * INCH_TO_CM) else round2(value)
+                    if (cm in 30.0..300.0) {
+                        val existingTime = acc.waistTimeMinutes
+                        val shouldReplace = acc.waistCm == null ||
+                            (timeMin != null && (existingTime == null || timeMin < existingTime))
+                        if (shouldReplace) {
+                            acc.waistCm = cm
+                            acc.waistTimeMinutes = timeMin
+                        }
+                        matched = true
+                    }
+                }
+                measurement.contains("sleep") -> {
+                    val hrs = round2(value)
+                    if (hrs in 0.1..24.0) {
+                        acc.sleepHours = hrs
+                        matched = true
+                    }
+                }
+            }
+            if (matched && comment.isNotEmpty()) {
+                acc.notes.add(comment)
+            } else if (!matched) {
+                skipped++
+            }
+        }
+
+        val rows = byDate.values
+            .filter { it.weightKg != null || it.waistCm != null || it.sleepHours != null }
+            .sortedBy { it.date }
+            .map { acc ->
+                BodyMetricEntity(
+                    date = acc.date,
+                    weightKg = acc.weightKg,
+                    waistCm = acc.waistCm,
+                    sleepHours = acc.sleepHours,
+                    notes = acc.notes.distinct().joinToString("\n").takeIf { it.isNotBlank() },
+                    weightTimeMinutes = acc.weightTimeMinutes,
+                    waistTimeMinutes = acc.waistTimeMinutes,
+                )
+            }
         return BodyMetricCsvParseResult(rows = rows, skippedLines = skipped)
     }
 
@@ -444,6 +592,13 @@ object RepsCsvSchemas {
             )
             add(
                 AppConfigCsvEntry(
+                    KEY_AVAILABLE_PLATES_KG,
+                    state.availablePlatesKg.joinToString(",") { formatOneOrTwo(it) },
+                    "Enabled gym plate denominations in kg (comma-separated)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
                     KEY_SLEEP_TARGET_HOURS,
                     String.format(Locale.US, "%.1f", state.sleepTargetHours),
                     "Nightly sleep goal in hours for chart reference line (4.0 to 12.0)",
@@ -453,7 +608,14 @@ object RepsCsvSchemas {
                 AppConfigCsvEntry(
                     KEY_SLEEP_OFFSET_MIN,
                     state.sleepFallAsleepOffsetMinutes.toString(),
-                    "Fall-asleep offset in minutes subtracted from inferred sleep (0, 10, 15, or 20)",
+                    "Fall-asleep offset in minutes subtracted from inferred sleep (0 to 60)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_THEME_PALETTE,
+                    state.themePaletteId,
+                    "App color palette (carbon, pitch, monochrome, or slate)",
                 ),
             )
             add(
@@ -540,6 +702,7 @@ object RepsCsvSchemas {
             putText("templates.csv", files.templatesCsv)
             putText("workouts.csv", files.workoutsCsv)
             putText("body_metrics.csv", files.bodyMetricsCsv)
+            putText("fitnotes_body_tracker.csv", files.fitNotesBodyTrackerCsv)
         }
     }
 
@@ -549,6 +712,7 @@ object RepsCsvSchemas {
         var templatesCsv: String? = null
         var workoutsCsv: String? = null
         var bodyMetricsCsv: String? = null
+        var fitNotesBodyTrackerCsv: String? = null
         var totalRead = 0L
 
         ZipInputStream(input).use { zip ->
@@ -578,6 +742,7 @@ object RepsCsvSchemas {
                             "templates.csv" -> templatesCsv = text
                             "workouts.csv" -> workoutsCsv = text
                             "body_metrics.csv" -> bodyMetricsCsv = text
+                            "fitnotes_body_tracker.csv" -> fitNotesBodyTrackerCsv = text
                             else -> {
                                 when (detectCsvKind(text)) {
                                     DetectedCsvKind.APP_CONFIG -> if (configCsv == null) configCsv = text
@@ -600,7 +765,8 @@ object RepsCsvSchemas {
             exercisesCsv = exercisesCsv,
             templatesCsv = templatesCsv,
             workoutsCsv = workoutsCsv,
-            bodyMetricsCsv = bodyMetricsCsv,
+            bodyMetricsCsv = bodyMetricsCsv ?: fitNotesBodyTrackerCsv,
+            fitNotesBodyTrackerCsv = fitNotesBodyTrackerCsv,
         )
     }
 

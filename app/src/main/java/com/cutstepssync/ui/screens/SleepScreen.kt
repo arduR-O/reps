@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cutstepssync.data.db.BodyMetricEntity
 import com.cutstepssync.domain.sleep.SleepInferenceEngine
+import com.cutstepssync.ui.components.CustomNumericValueDialog
 import com.cutstepssync.ui.components.ContextActionItem
 import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.FlatCard
@@ -392,6 +393,13 @@ fun SleepTrackerScreen(
                 }
 
                 if (expandSleepSettings) {
+                    var showCustomTargetDialog by remember { mutableStateOf(false) }
+                    var showCustomOffsetDialog by remember { mutableStateOf(false) }
+                    val targetPresets = listOf(7.0, 7.5, 8.0)
+                    val isCustomTarget = targetPresets.none { abs(sleepTargetHours - it) < 0.05 }
+                    val offsetPresets = listOf(0, 10, 15)
+                    val isCustomOffset = fallAsleepOffsetMinutes !in offsetPresets
+
                     HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -407,7 +415,7 @@ fun SleepTrackerScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                listOf(7.0, 7.5, 8.0, 8.5).forEach { hrs ->
+                                targetPresets.forEach { hrs ->
                                     FlatFilterChip(
                                         label = String.format(Locale.US, "%.1f h", hrs),
                                         selected = abs(sleepTargetHours - hrs) < 0.05,
@@ -416,6 +424,13 @@ fun SleepTrackerScreen(
                                         horizontalPadding = 4.dp,
                                     )
                                 }
+                                FlatFilterChip(
+                                    label = if (isCustomTarget) String.format(Locale.US, "%.1f h", sleepTargetHours) else "Custom",
+                                    selected = isCustomTarget,
+                                    onClick = { showCustomTargetDialog = true },
+                                    modifier = Modifier.weight(1f),
+                                    horizontalPadding = 4.dp,
+                                )
                             }
                         }
                         HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
@@ -434,7 +449,7 @@ fun SleepTrackerScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                SleepInferenceEngine.ALLOWED_OFFSETS_MINUTES.forEach { mins ->
+                                offsetPresets.forEach { mins ->
                                     FlatFilterChip(
                                         label = "$mins min",
                                         selected = fallAsleepOffsetMinutes == mins,
@@ -443,11 +458,51 @@ fun SleepTrackerScreen(
                                         horizontalPadding = 4.dp,
                                     )
                                 }
+                                FlatFilterChip(
+                                    label = if (isCustomOffset) "$fallAsleepOffsetMinutes min" else "Custom",
+                                    selected = isCustomOffset,
+                                    onClick = { showCustomOffsetDialog = true },
+                                    modifier = Modifier.weight(1f),
+                                    horizontalPadding = 4.dp,
+                                )
                             }
                         }
                     }
+
+                    if (showCustomTargetDialog) {
+                        CustomNumericValueDialog(
+                            title = "Custom Sleep Target",
+                            fieldLabel = "Nightly Goal (hours)",
+                            initialValueText = String.format(Locale.US, "%.1f", sleepTargetHours),
+                            rangeHint = "Enter between 4.0 and 12.0 hours",
+                            allowDecimal = true,
+                            validator = { it in 4.0..12.0 },
+                            onDismiss = { showCustomTargetDialog = false },
+                            onConfirm = { hrs ->
+                                onSelectSleepTargetHours(hrs)
+                                showCustomTargetDialog = false
+                            },
+                        )
+                    }
+
+                    if (showCustomOffsetDialog) {
+                        CustomNumericValueDialog(
+                            title = "Custom Fall-Asleep Offset",
+                            fieldLabel = "Offset (minutes)",
+                            initialValueText = fallAsleepOffsetMinutes.toString(),
+                            rangeHint = "Enter between 0 and 60 minutes",
+                            allowDecimal = false,
+                            validator = { it in 0.0..60.0 },
+                            onDismiss = { showCustomOffsetDialog = false },
+                            onConfirm = { mins ->
+                                onSelectFallAsleepOffset(mins.toInt())
+                                showCustomOffsetDialog = false
+                            },
+                        )
+                    }
                 }
             }
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 

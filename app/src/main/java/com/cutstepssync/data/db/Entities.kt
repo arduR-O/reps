@@ -126,6 +126,8 @@ data class BodyMetricEntity(
     val sleepStartMinutes: Int? = null,
     val sleepEndMinutes: Int? = null,
     val sleepSource: String = "MANUAL",
+    val weightTimeMinutes: Int? = null,
+    val waistTimeMinutes: Int? = null,
 )
 
 data class WorkoutSetWithExercise(

@@ -204,11 +204,11 @@ class RepsCsvSchemasTest {
         assertEquals("https://script.google.com/macros/s/custom/exec", state.webhookUrl)
         assertEquals("my-custom-token-42", state.webhookToken)
 
-        // Reject plaintext HTTP URL, invalid offset, and extreme barbell weight.
+        // Reject plaintext HTTP URL, out-of-range offset (>60), and extreme barbell weight.
         val badCsv = """
             Key,Value
             barbell_weight_kg,999
-            sleep_fall_asleep_offset_min,7
+            sleep_fall_asleep_offset_min,90
             webhook_url,http://insecure.example/hook
         """.trimIndent()
         val badSummary = repository.importAppConfigCsv(badCsv)
@@ -335,5 +335,61 @@ class RepsCsvSchemasTest {
         // Standalone App Config CSV export omits webhook_token by default
         val exportedCfg = repository.exportAppConfigCsv()
         assertFalse(exportedCfg.contains("webhook_token"))
+    }
+
+    @Test
+    fun `imports and exports FitNotes BodyTracker CSV preserving earliest morning weigh-in time`() = runBlocking {
+        val fitNotesBodyCsv = """
+            Date,Time,Measurement,Value,Unit,Comment
+            2025-10-12,09:45:21,Bodyweight,100.11,kgs,"after water and 4 egg white"
+            2025-10-12,07:51:37,Bodyweight,99.12,kgs,"empty stomach, after washroom, no slippers"
+            2025-10-14,09:31:58,Waist,98.0,cm,"full inflated"
+            2025-10-14,09:28:48,Hips,107.0,cm,""
+            2026-02-23,07:52:22,Bodyweight,104.8,kgs,"😭😭😭"
+        """.trimIndent()
+
+        assertEquals(DetectedCsvKind.BODY_METRICS, RepsCsvSchemas.detectCsvKind(fitNotesBodyCsv))
+        val importRes = repository.importSmartCsv(fitNotesBodyCsv)
+        assertEquals("Body & Sleep CSV Imported", importRes.title)
+
+        val metrics = repository.observeBodyMetrics().first().associateBy { it.date }
+        val oct12 = metrics.getValue("2025-10-12")
+        // Earliest morning reading (07:51 = 471 min) wins over 09:45 post-meal reading
+        assertEquals(99.12, oct12.weightKg!!, 0.001)
+        assertEquals(7 * 60 + 51, oct12.weightTimeMinutes)
+        assertTrue(oct12.notes!!.contains("empty stomach"))
+
+        val oct14 = metrics.getValue("2025-10-14")
+        assertEquals(98.0, oct14.waistCm!!, 0.001)
+        assertEquals(9 * 60 + 31, oct14.waistTimeMinutes)
+
+        val feb23 = metrics.getValue("2026-02-23")
+        assertEquals(104.8, feb23.weightKg!!, 0.001)
+        assertEquals("😭😭😭", feb23.notes)
+
+        val exported = repository.exportFitNotesBodyTrackerCsv()
+        assertTrue(exported.startsWith("Date,Time,Measurement,Value,Unit,Comment"))
+        assertTrue(exported.contains("2025-10-12,07:51:00,Bodyweight,99.12,kgs,"))
+        assertTrue(exported.contains("2025-10-14,09:31:00,Waist,98.0,cm,\"full inflated\""))
+        assertTrue(exported.contains("2026-02-23,07:52:00,Bodyweight,104.8,kgs,\"😭😭😭\""))
+    }
+
+    @Test
+    fun `config CSV imports custom plates, custom sleep offset, and theme palette`() = runBlocking {
+        val csv = """
+            Key,Value
+            barbell_weight_kg,18.0
+            available_plates_kg,"20,10,5,2.5"
+            sleep_fall_asleep_offset_min,12
+            theme_palette,pitch
+        """.trimIndent()
+
+        val summary = repository.importAppConfigCsv(csv)
+        assertEquals(4, summary.appliedKeys)
+        val loaded = prefs.load()
+        assertEquals(18.0, loaded.barbellWeightKg, 0.001)
+        assertEquals(listOf(20.0, 10.0, 5.0, 2.5), loaded.availablePlatesKg)
+        assertEquals(12, loaded.sleepFallAsleepOffsetMinutes)
+        assertEquals("pitch", loaded.themePaletteId)
     }
 }

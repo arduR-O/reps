@@ -11,6 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
@@ -27,6 +30,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -83,6 +87,7 @@ import com.cutstepssync.ui.screens.StatsOverviewScreen
 import com.cutstepssync.ui.screens.SyncHubScreen
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
+import com.cutstepssync.ui.theme.RepsPaletteId
 import com.cutstepssync.ui.theme.RepsTheme
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -122,9 +127,7 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW_PERMISSION_USAGE,
         )
         setContent {
-            RepsTheme {
-                RepsAppContainer(showRationaleBanner = openedForRationale)
-            }
+            RepsAppContainer(showRationaleBanner = openedForRationale)
         }
     }
 }
@@ -199,6 +202,9 @@ private fun RepsAppContainer(
     val exportBodyCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) vm.exportBodyMetricsCsvToUri(uri)
     }
+    val exportFitNotesBodyCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) vm.exportFitNotesBodyTrackerCsvToUri(uri)
+    }
     val exportConfigCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) vm.exportAppConfigCsvToUri(uri)
     }
@@ -225,7 +231,9 @@ private fun RepsAppContainer(
         vm.consumeBannerMessage()
     }
 
-    RepsNavShell(
+    val activePaletteId = RepsPaletteId.fromId(uiState.persistedSyncState?.themePaletteId)
+    RepsTheme(paletteId = activePaletteId) {
+        RepsNavShell(
         navController = navController,
         showRationaleBanner = showRationaleBanner,
         snackbarHostState = snackbarHostState,
@@ -321,10 +329,10 @@ private fun RepsAppContainer(
         },
         onFinishWorkout = vm::finishWorkoutAndSync,
         onSaveBodyMetric = { metric, sleepEdited -> vm.saveBodyMetric(metric, sleepEdited) },
-        onUpdateBodyCheckIn = { date, weight, waist ->
+        onUpdateBodyCheckIn = { date, weight, waist, weightTimeMin ->
             val previous = bodyMetrics.firstOrNull { it.date == date }
             val clearing = weight == null && waist == null && previous != null
-            vm.updateBodyCheckIn(date, weight, waist)
+            vm.updateBodyCheckIn(date, weight, waist, weightTimeMin)
             if (clearing) {
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
@@ -358,6 +366,8 @@ private fun RepsAppContainer(
         onSelectSleepOffset = vm::setSleepFallAsleepOffset,
         onSetSleepTargetHours = vm::setSleepTargetHours,
         onSetBarbellWeightKg = vm::setBarbellWeightKg,
+        onSetAvailablePlatesKg = vm::setAvailablePlatesKg,
+        onSetThemePaletteId = vm::setThemePaletteId,
         onSetWebhookConfig = vm::setWebhookConfig,
         onEnableUsageAccess = {
             runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
@@ -380,6 +390,7 @@ private fun RepsAppContainer(
         onExportExercisesCsv = { exportExercisesCsvLauncher.launch("Reps_Exercises_${uiState.today}.csv") },
         onImportBodyCsv = { importBodyCsvLauncher.launch(CSV_MIME_TYPES) },
         onExportBodyCsv = { exportBodyCsvLauncher.launch("Reps_Body_Sleep_${uiState.today}.csv") },
+        onExportFitNotesBodyCsv = { exportFitNotesBodyCsvLauncher.launch("FitNotes_BodyTracker_Export_${uiState.today}.csv") },
         onImportConfigCsv = { importConfigCsvLauncher.launch(CSV_MIME_TYPES) },
         onExportConfigCsv = { exportConfigCsvLauncher.launch("Reps_Config_${uiState.today}.csv") },
         onExportRawDb = { exportDbLauncher.launch("reps_backup_${uiState.today}.db") },
@@ -411,6 +422,7 @@ private fun RepsAppContainer(
             }
         },
     )
+    }
 }
 
 /**
@@ -467,14 +479,16 @@ fun RepsNavShell(
     onDeleteSetWithUndo: (WorkoutSetEntity) -> Unit,
     onFinishWorkout: (LocalDate, Boolean) -> Unit,
     onSaveBodyMetric: (BodyMetricEntity, Boolean) -> Unit,
-    onUpdateBodyCheckIn: (String, Double?, Double?) -> Unit = { date, w, wa ->
-        onSaveBodyMetric(BodyMetricEntity(date = date, weightKg = w, waistCm = wa), false)
+    onUpdateBodyCheckIn: (String, Double?, Double?, Int?) -> Unit = { date, w, wa, wt ->
+        onSaveBodyMetric(BodyMetricEntity(date = date, weightKg = w, waistCm = wa, weightTimeMinutes = wt), false)
     },
     onSaveManualSleep: (String, Double, Int?, Int?) -> Unit,
     onClearSleep: (String, Boolean) -> Unit = { _, _ -> },
     onSelectSleepOffset: (Int) -> Unit,
     onSetSleepTargetHours: (Double) -> Unit = {},
     onSetBarbellWeightKg: (Double) -> Unit = {},
+    onSetAvailablePlatesKg: (List<Double>) -> Unit = {},
+    onSetThemePaletteId: (String) -> Unit = {},
     onSetWebhookConfig: (String?, String?) -> Unit = { _, _ -> },
     onEnableUsageAccess: () -> Unit,
     onDismissCsvImportSummary: () -> Unit,
@@ -492,6 +506,7 @@ fun RepsNavShell(
     onExportExercisesCsv: () -> Unit = {},
     onImportBodyCsv: () -> Unit = {},
     onExportBodyCsv: () -> Unit = {},
+    onExportFitNotesBodyCsv: () -> Unit = {},
     onImportConfigCsv: () -> Unit = {},
     onExportConfigCsv: () -> Unit = {},
     onExportRawDb: () -> Unit,
@@ -548,7 +563,16 @@ fun RepsNavShell(
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier.imePadding(),
-            )
+            ) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = RepsColors.SurfaceRaised,
+                    contentColor = RepsColors.TextPrimary,
+                    actionColor = RepsColors.Accent,
+                    dismissActionContentColor = RepsColors.TextSecondary,
+                    shape = RoundedCornerShape(10.dp),
+                )
+            }
         },
         bottomBar = {
             if (showBottomBar) {
@@ -612,6 +636,10 @@ fun RepsNavShell(
             NavHost(
                 navController = navController,
                 startDestination = RepsRoutes.LOG,
+                enterTransition = { fadeIn(animationSpec = tween(130)) },
+                exitTransition = { fadeOut(animationSpec = tween(100)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(130)) },
+                popExitTransition = { fadeOut(animationSpec = tween(100)) },
                 modifier = Modifier.weight(1f),
             ) {
                 composable(RepsRoutes.LOG) {
@@ -630,6 +658,8 @@ fun RepsNavShell(
                         isSyncingWorkouts = uiState.isSyncingWorkouts,
                         isLoggingSet = uiState.isLoggingSet,
                         barbellWeightKg = uiState.persistedSyncState?.barbellWeightKg ?: 20.0,
+                        availablePlatesKg = uiState.persistedSyncState?.availablePlatesKg
+                            ?: PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG,
                         onSelectDate = onSelectDate,
                         onSelectExercise = onSelectExercise,
                         onAddExerciseToDate = onAddExerciseToDate,
@@ -654,6 +684,7 @@ fun RepsNavShell(
                         onImportTemplatesCsv = onImportTemplatesCsv,
                         onExportTemplatesCsv = onExportTemplatesCsv,
                         onSetBarbellWeightKg = onSetBarbellWeightKg,
+                        onSetAvailablePlatesKg = onSetAvailablePlatesKg,
                         onLogSet = onLogSet,
                         onUpdateSet = onUpdateSet,
                         onDeleteSetWithUndo = onDeleteSetWithUndo,
@@ -695,6 +726,8 @@ fun RepsNavShell(
                         isSyncingWorkouts = uiState.isSyncingWorkouts,
                         isLoggingSet = uiState.isLoggingSet,
                         barbellWeightKg = uiState.persistedSyncState?.barbellWeightKg ?: 20.0,
+                        availablePlatesKg = uiState.persistedSyncState?.availablePlatesKg
+                            ?: PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG,
                         onSelectDate = { nextDate ->
                             routeDateEpoch = nextDate.toEpochDay()
                         },
@@ -721,6 +754,7 @@ fun RepsNavShell(
                         onImportTemplatesCsv = onImportTemplatesCsv,
                         onExportTemplatesCsv = onExportTemplatesCsv,
                         onSetBarbellWeightKg = onSetBarbellWeightKg,
+                        onSetAvailablePlatesKg = onSetAvailablePlatesKg,
                         onLogSet = onLogSet,
                         onUpdateSet = onUpdateSet,
                         onDeleteSetWithUndo = onDeleteSetWithUndo,
@@ -914,12 +948,14 @@ fun RepsNavShell(
                         onExportExercisesCsv = onExportExercisesCsv,
                         onImportBodyCsv = onImportBodyCsv,
                         onExportBodyCsv = onExportBodyCsv,
+                        onExportFitNotesBodyCsv = onExportFitNotesBodyCsv,
                         onImportConfigCsv = onImportConfigCsv,
                         onExportConfigCsv = onExportConfigCsv,
                         onImportFitNotesSqlite = onImportFitNotesSqlite,
                         onExportRawDb = onExportRawDb,
                         onSetBarbellWeightKg = onSetBarbellWeightKg,
                         onSetSleepTargetHours = onSetSleepTargetHours,
+                        onSetThemePaletteId = onSetThemePaletteId,
                         onSetWebhookConfig = onSetWebhookConfig,
                     )
                 }

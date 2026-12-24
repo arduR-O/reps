@@ -548,7 +548,7 @@ class TouchAndUserStoriesTest {
 
         composeRule.onNodeWithText("Body & Sleep").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Date (plus at least one measurement)").assertIsDisplayed()
+        composeRule.onNodeWithText("Date (plus Weight/Waist/Sleep, OR FitNotes Measurement + Value)").assertIsDisplayed()
         composeRule.onNodeWithText("Import").assertDoesNotExist()
     }
 }

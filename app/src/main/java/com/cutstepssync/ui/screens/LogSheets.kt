@@ -93,6 +93,8 @@ import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.domain.analytics.SessionTonnageSummary
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
 import com.cutstepssync.ui.QueuedExerciseSlot
+import com.cutstepssync.PersistedSyncState
+import com.cutstepssync.ui.components.CustomNumericValueDialog
 import com.cutstepssync.ui.components.BarbellPlateVisual
 import com.cutstepssync.ui.components.ContextActionItem
 import com.cutstepssync.ui.components.ContextActionSheet
@@ -2638,16 +2640,30 @@ private fun RecapStat(label: String, value: String) {
 fun PlateCalculatorDialog(
     targetWeightKg: Double,
     defaultBarWeightKg: Double = 20.0,
+    availablePlatesKg: List<Double> = PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG,
     onSetBarbellWeightKg: ((Double) -> Unit)? = null,
+    onSetAvailablePlatesKg: ((List<Double>) -> Unit)? = null,
+    onApplyWeightKg: ((Double) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var weightText by remember(targetWeightKg) { mutableStateOf(formatKgCompact(targetWeightKg)) }
     var barWeightKg by remember(defaultBarWeightKg) { mutableStateOf(defaultBarWeightKg) }
+    var enabledPlates by remember(availablePlatesKg) { mutableStateOf(availablePlatesKg) }
+    var showCustomBarDialog by remember { mutableStateOf(false) }
+
     val activeWeight = weightText.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
         ?: targetWeightKg
-    val breakdown = remember(activeWeight, barWeightKg) {
-        WorkoutAnalytics.calculatePlates(targetWeightKg = activeWeight, barWeightKg = barWeightKg)
+    val breakdown = remember(activeWeight, barWeightKg, enabledPlates) {
+        WorkoutAnalytics.calculatePlates(
+            targetWeightKg = activeWeight,
+            barWeightKg = barWeightKg,
+            availablePlatesKg = enabledPlates,
+        )
     }
+    val barPresets = listOf(20.0, 15.0, 10.0)
+    val isCustomBar = barPresets.none { kotlin.math.abs(barWeightKg - it) < 0.01 }
+    val allStandardPlates = PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = RepsColors.Surface,
@@ -2658,53 +2674,167 @@ fun PlateCalculatorDialog(
             )
         },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                LabeledNumericBox(
-                    label = "Target Weight (kg)",
-                    value = weightText,
-                    onValueChange = { weightText = it },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done,
-                    ),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf(20.0, 15.0, 10.0).forEach { barOpt ->
-                        FlatFilterChip(
-                            label = "${formatKgCompact(barOpt)} kg bar",
-                            selected = kotlin.math.abs(barWeightKg - barOpt) < 0.01,
-                            onClick = {
-                                barWeightKg = barOpt
-                                onSetBarbellWeightKg?.invoke(barOpt)
-                            },
-                            modifier = Modifier.weight(1f),
-                            horizontalPadding = 4.dp,
+            PlateCalculatorContent(
+                weightText = weightText,
+                onWeightTextChange = { weightText = it },
+                activeWeight = activeWeight,
+                barWeightKg = barWeightKg,
+                enabledPlates = enabledPlates,
+                breakdown = breakdown,
+                onSelectBarPreset = { barOpt ->
+                    barWeightKg = barOpt
+                    onSetBarbellWeightKg?.invoke(barOpt)
+                },
+                onOpenCustomBar = { showCustomBarDialog = true },
+                onTogglePlate = { plate ->
+                    val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
+                    val updated = if (isOn) {
+                        if (enabledPlates.size > 1) enabledPlates.filterNot { kotlin.math.abs(it - plate) < 0.01 } else enabledPlates
+                    } else {
+                        (enabledPlates + plate).distinct().sortedDescending()
+                    }
+                    enabledPlates = updated
+                    onSetAvailablePlatesKg?.invoke(updated)
+                },
+            )
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = RepsColors.TextSecondary)
+                }
+                if (onApplyWeightKg != null && activeWeight > 0.0) {
+                    TextButton(
+                        onClick = {
+                            onApplyWeightKg(activeWeight)
+                            onDismiss()
+                        },
+                    ) {
+                        Text(
+                            text = "Use ${formatKgCompact(activeWeight)} kg",
+                            color = RepsColors.Accent,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
-                if (activeWeight > 0.0 && activeWeight < barWeightKg) {
-                    Text(
-                        text = "Target (${formatKgCompact(activeWeight)} kg) is lighter than the ${formatKgCompact(barWeightKg)} kg bar.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RepsColors.Alert,
-                    )
-                } else {
-                    BarbellPlateVisual(breakdown = breakdown)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = RepsColors.Accent)
             }
         },
     )
+
+    if (showCustomBarDialog) {
+        CustomNumericValueDialog(
+            title = "Custom Barbell Weight",
+            fieldLabel = "Barbell (kg)",
+            initialValueText = formatKgCompact(barWeightKg),
+            rangeHint = "Enter between 0 and 60 kg (e.g. 18, 12.5, or 0 for sled/machine)",
+            allowDecimal = true,
+            validator = { it in 0.0..60.0 },
+            onDismiss = { showCustomBarDialog = false },
+            onConfirm = { customKg ->
+                barWeightKg = customKg
+                onSetBarbellWeightKg?.invoke(customKg)
+                showCustomBarDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+internal fun PlateCalculatorContent(
+    weightText: String,
+    onWeightTextChange: (String) -> Unit,
+    activeWeight: Double,
+    barWeightKg: Double,
+    enabledPlates: List<Double>,
+    breakdown: com.cutstepssync.domain.analytics.PlateBreakdown,
+    onSelectBarPreset: (Double) -> Unit,
+    onOpenCustomBar: () -> Unit,
+    onTogglePlate: (Double) -> Unit,
+) {
+    val barPresets = listOf(20.0, 15.0, 10.0)
+    val isCustomBar = barPresets.none { kotlin.math.abs(barWeightKg - it) < 0.01 }
+    val allStandardPlates = PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG
+
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        LabeledNumericBox(
+            label = "Target Weight (kg)",
+            value = weightText,
+            onValueChange = onWeightTextChange,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Done,
+            ),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Barbell", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextSecondary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                barPresets.forEach { barOpt ->
+                    FlatFilterChip(
+                        label = "${formatKgCompact(barOpt)} kg",
+                        selected = kotlin.math.abs(barWeightKg - barOpt) < 0.01,
+                        onClick = { onSelectBarPreset(barOpt) },
+                        modifier = Modifier.weight(1f),
+                        horizontalPadding = 4.dp,
+                    )
+                }
+                FlatFilterChip(
+                    label = if (isCustomBar) "${formatKgCompact(barWeightKg)} kg ✎" else "Custom",
+                    selected = isCustomBar,
+                    onClick = onOpenCustomBar,
+                    modifier = Modifier.weight(1f),
+                    horizontalPadding = 4.dp,
+                )
+            }
+        }
+        if (activeWeight > 0.0 && activeWeight < barWeightKg) {
+            Text(
+                text = "Target (${formatKgCompact(activeWeight)} kg) is lighter than the ${formatKgCompact(barWeightKg)} kg bar.",
+                style = MaterialTheme.typography.bodySmall,
+                color = RepsColors.Alert,
+            )
+        } else {
+            BarbellPlateVisual(breakdown = breakdown)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Available Plates (kg)", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextSecondary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                allStandardPlates.take(4).forEach { plate ->
+                    val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
+                    FlatFilterChip(
+                        label = if (isOn) "✓ ${formatKgCompact(plate)}" else formatKgCompact(plate),
+                        selected = isOn,
+                        onClick = { onTogglePlate(plate) },
+                        modifier = Modifier.weight(1f),
+                        horizontalPadding = 2.dp,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                allStandardPlates.drop(4).forEach { plate ->
+                    val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
+                    FlatFilterChip(
+                        label = if (isOn) "✓ ${formatKgCompact(plate)}" else formatKgCompact(plate),
+                        selected = isOn,
+                        onClick = { onTogglePlate(plate) },
+                        modifier = Modifier.weight(1f),
+                        horizontalPadding = 2.dp,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

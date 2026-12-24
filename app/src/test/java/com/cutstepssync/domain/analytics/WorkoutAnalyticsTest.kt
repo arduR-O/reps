@@ -241,4 +241,17 @@ class WorkoutAnalyticsTest {
         val nan = WorkoutAnalytics.calculatePlates(targetWeightKg = Double.NaN, barWeightKg = 20.0)
         assertTrue(nan.platesPerSide.isEmpty())
     }
+
+    @Test
+    fun `plate calculator respects custom barbell weight and enabled gym plates`() {
+        // 58 kg on an 18 kg bar = 20 kg per side; without 20 kg plates, uses 15 + 5 kg per side
+        val customBar = WorkoutAnalytics.calculatePlates(
+            targetWeightKg = 58.0,
+            barWeightKg = 18.0,
+            availablePlatesKg = listOf(15.0, 10.0, 5.0, 2.5),
+        )
+        assertEquals(18.0, customBar.barWeightKg, 0.001)
+        assertEquals(listOf(15.0, 5.0), customBar.platesPerSide)
+        assertEquals(0.0, customBar.remainderKg, 0.001)
+    }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -58,11 +59,14 @@ import com.cutstepssync.WebhookClient
 import com.cutstepssync.data.CsvImportSummary
 import com.cutstepssync.data.UniversalImportSummary
 import com.cutstepssync.data.fitnotes.SqliteImportSummary
+import com.cutstepssync.ui.components.CustomNumericValueDialog
 import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
+import com.cutstepssync.ui.theme.RepsPaletteId
+import com.cutstepssync.ui.theme.RepsPalettes
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 import kotlin.math.abs
@@ -89,23 +93,32 @@ fun DataBackupScreen(
     onExportExercisesCsv: () -> Unit,
     onImportBodyCsv: () -> Unit,
     onExportBodyCsv: () -> Unit,
+    onExportFitNotesBodyCsv: () -> Unit = onExportBodyCsv,
     onImportConfigCsv: () -> Unit,
     onExportConfigCsv: () -> Unit,
     onImportFitNotesSqlite: () -> Unit,
     onExportRawDb: () -> Unit,
     onSetBarbellWeightKg: (Double) -> Unit,
     onSetSleepTargetHours: (Double) -> Unit,
+    onSetThemePaletteId: (String) -> Unit = {},
     onSetWebhookConfig: (String?, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showWebhookDialog by remember { mutableStateOf(false) }
+    var showCustomBarDialog by remember { mutableStateOf(false) }
+    var showCustomSleepTargetDialog by remember { mutableStateOf(false) }
     var expandCsvDatasets by remember { mutableStateOf(false) }
     var formatGuideTab by remember { mutableStateOf<CsvFormatTab?>(null) }
 
     val barWeight = persistedSyncState?.barbellWeightKg ?: 20.0
     val sleepTarget = persistedSyncState?.sleepTargetHours ?: 7.5
+    val activePaletteId = RepsPaletteId.fromId(persistedSyncState?.themePaletteId)
     val webhookUrl = persistedSyncState?.webhookUrl ?: WebhookClient.DEFAULT_ENDPOINT_URL
     val webhookToken = persistedSyncState?.webhookToken ?: WebhookClient.DEFAULT_TOKEN
+    val barPresets = listOf(20.0, 15.0, 10.0)
+    val isCustomBar = barPresets.none { abs(barWeight - it) < 0.01 }
+    val sleepPresets = listOf(7.0, 7.5, 8.0)
+    val isCustomSleep = sleepPresets.none { abs(sleepTarget - it) < 0.05 }
 
     Column(
         modifier = modifier
@@ -151,20 +164,91 @@ fun DataBackupScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Appearance", style = MaterialTheme.typography.titleSmall, color = RepsColors.TextPrimary)
+                    RepsPaletteId.entries.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            pair.forEach { paletteId ->
+                                val palette = RepsPalettes.forId(paletteId)
+                                val selected = paletteId == activePaletteId
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) RepsColors.SurfaceRaised else RepsColors.Canvas)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) RepsColors.Accent else RepsColors.Border,
+                                            shape = RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable { onSetThemePaletteId(paletteId.id) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .size(width = 20.dp, height = 16.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(4.dp)),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxSize()
+                                                .background(palette.canvas),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxSize()
+                                                .background(palette.accent),
+                                        )
+                                    }
+                                    Text(
+                                        text = paletteId.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) RepsColors.TextPrimary else RepsColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Barbell Weight", style = MaterialTheme.typography.titleSmall, color = RepsColors.TextPrimary)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf(20.0, 15.0, 10.0).forEach { kg ->
+                        barPresets.forEach { kg ->
                             FlatFilterChip(
                                 label = "${formatKgCompact(kg)} kg",
                                 selected = abs(barWeight - kg) < 0.01,
                                 onClick = { onSetBarbellWeightKg(kg) },
                                 modifier = Modifier.weight(1f),
-                                horizontalPadding = 6.dp,
+                                horizontalPadding = 4.dp,
                             )
                         }
+                        FlatFilterChip(
+                            label = if (isCustomBar) "${formatKgCompact(barWeight)} kg" else "Custom",
+                            selected = isCustomBar,
+                            onClick = { showCustomBarDialog = true },
+                            modifier = Modifier.weight(1f),
+                            horizontalPadding = 4.dp,
+                        )
                     }
                 }
 
@@ -178,7 +262,7 @@ fun DataBackupScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf(7.0, 7.5, 8.0, 8.5).forEach { hrs ->
+                        sleepPresets.forEach { hrs ->
                             FlatFilterChip(
                                 label = String.format(Locale.US, "%.1f h", hrs),
                                 selected = abs(sleepTarget - hrs) < 0.05,
@@ -187,6 +271,13 @@ fun DataBackupScreen(
                                 horizontalPadding = 4.dp,
                             )
                         }
+                        FlatFilterChip(
+                            label = if (isCustomSleep) String.format(Locale.US, "%.1f h", sleepTarget) else "Custom",
+                            selected = isCustomSleep,
+                            onClick = { showCustomSleepTargetDialog = true },
+                            modifier = Modifier.weight(1f),
+                            horizontalPadding = 4.dp,
+                        )
                     }
                 }
 
@@ -319,12 +410,12 @@ fun DataBackupScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Individual CSV Datasets (5)",
+                            text = "Individual CSV Datasets (6)",
                             style = MaterialTheme.typography.titleMedium,
                             color = RepsColors.TextPrimary,
                         )
                         Text(
-                            text = "Workouts, templates, exercises, body & config",
+                            text = "Workouts, templates, exercises, body, FitNotes body & config",
                             style = MaterialTheme.typography.bodySmall,
                             color = RepsColors.TextMuted,
                         )
@@ -369,10 +460,18 @@ fun DataBackupScreen(
                     HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                     CsvDatasetRow(
                         title = "Body & Sleep",
-                        subtitle = "Weight, waist, and sleep",
+                        subtitle = "Weight, time, waist, and sleep",
                         enabled = !isImporting,
                         onImport = onImportBodyCsv,
                         onExport = onExportBodyCsv,
+                    )
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    CsvDatasetRow(
+                        title = "FitNotes BodyTracker",
+                        subtitle = "FitNotes bodyweight & waist CSV",
+                        enabled = !isImporting,
+                        onImport = onImportBodyCsv,
+                        onExport = onExportFitNotesBodyCsv,
                     )
                     HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                     CsvDatasetRow(
@@ -423,6 +522,38 @@ fun DataBackupScreen(
                     CsvFormatTab.BODY -> onImportBodyCsv()
                     CsvFormatTab.CONFIG -> onImportConfigCsv()
                 }
+            },
+        )
+    }
+
+    if (showCustomBarDialog) {
+        CustomNumericValueDialog(
+            title = "Custom Barbell Weight",
+            fieldLabel = "Barbell (kg)",
+            initialValueText = formatKgCompact(barWeight),
+            rangeHint = "Enter between 0 and 60 kg (e.g. 18, 12.5, or 0 for sled/machine)",
+            allowDecimal = true,
+            validator = { it in 0.0..60.0 },
+            onDismiss = { showCustomBarDialog = false },
+            onConfirm = { kg ->
+                onSetBarbellWeightKg(kg)
+                showCustomBarDialog = false
+            },
+        )
+    }
+
+    if (showCustomSleepTargetDialog) {
+        CustomNumericValueDialog(
+            title = "Custom Sleep Target",
+            fieldLabel = "Nightly Goal (hours)",
+            initialValueText = String.format(Locale.US, "%.1f", sleepTarget),
+            rangeHint = "Enter between 4.0 and 12.0 hours",
+            allowDecimal = true,
+            validator = { it in 4.0..12.0 },
+            onDismiss = { showCustomSleepTargetDialog = false },
+            onConfirm = { hrs ->
+                onSetSleepTargetHours(hrs)
+                showCustomSleepTargetDialog = false
             },
         )
     }

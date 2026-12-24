@@ -60,12 +60,16 @@ class WebhookClient(
         return postJson(json)
     }
 
-    /** POST a daily body metric entry (weight, waist, sleep) to the Apps Script webhook. */
+    /** POST a daily body metric entry (weight, waist, sleep, and optional timestamps) to the Apps Script webhook. */
     fun postBodyMetric(
         date: String,
         weightKg: Double?,
         waistCm: Double?,
         sleepHours: Double?,
+        weightTime: String? = null,
+        sleepStart: String? = null,
+        sleepEnd: String? = null,
+        sleepSource: String? = null,
     ): WebhookGenericResult {
         val json = JSONObject()
             .put("token", tokenProvider())
@@ -74,8 +78,11 @@ class WebhookClient(
             .put("weight", weightKg ?: JSONObject.NULL)
             .put("waist", waistCm ?: JSONObject.NULL)
             .put("sleep", sleepHours ?: JSONObject.NULL)
-            .toString()
-        return postJson(json)
+        if (!weightTime.isNullOrBlank()) json.put("weightTime", weightTime)
+        if (!sleepStart.isNullOrBlank()) json.put("sleepStart", sleepStart)
+        if (!sleepEnd.isNullOrBlank()) json.put("sleepEnd", sleepEnd)
+        if (!sleepSource.isNullOrBlank()) json.put("sleepSource", sleepSource)
+        return postJson(json.toString())
     }
 
     private fun postJson(payload: String): WebhookGenericResult {
@@ -94,9 +101,10 @@ class WebhookClient(
 
         httpClient.newCall(request).execute().use { response ->
             val rawBody = response.body?.string().orEmpty().trim()
+            val accepted = response.isSuccessful && isResponseBodyAccepted(rawBody)
             return WebhookGenericResult(
                 httpCode = response.code,
-                isSuccessful = response.isSuccessful,
+                isSuccessful = accepted,
                 responseBody = rawBody.ifEmpty { "(empty response)" },
             )
         }
@@ -106,6 +114,29 @@ class WebhookClient(
         val DEFAULT_ENDPOINT_URL: String = BuildConfig.DEFAULT_WEBHOOK_URL
         val DEFAULT_TOKEN: String = BuildConfig.DEFAULT_WEBHOOK_TOKEN
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        /**
+         * Apps Script web apps return HTTP 200 even on auth failures, runtime exceptions, or HTML error pages.
+         * Reject HTML error pages or JSON bodies with `ok == false`, `status == "error"`, or a non-empty `error`.
+         */
+        internal fun isResponseBodyAccepted(rawBody: String): Boolean {
+            val trimmed = rawBody.trim()
+            if (trimmed.isEmpty()) return true
+            val lower = trimmed.lowercase()
+            if (lower.startsWith("<!doctype html") || lower.startsWith("<html")) {
+                return false
+            }
+            if (trimmed.startsWith("{")) {
+                val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return true
+                if (obj.has("ok") && !obj.optBoolean("ok", true)) return false
+                if (obj.optString("status", "").equals("error", ignoreCase = true)) return false
+                val err = obj.opt("error")
+                if (err != null && err != JSONObject.NULL && err.toString().isNotBlank() && err.toString() != "false") {
+                    return false
+                }
+            }
+            return true
+        }
 
         /** Build an OkHttpClient configured to follow Apps Script's 302 -> GET response redirect. */
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()

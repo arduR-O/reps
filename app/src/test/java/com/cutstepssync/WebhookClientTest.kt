@@ -113,4 +113,52 @@ class WebhookClientTest {
         assertEquals(0, result.httpCode)
         assertTrue(result.responseBody.contains("Webhook not configured"))
     }
+
+    @Test
+    fun `HTTP 200 with Apps Script error JSON or HTML error page is treated as failure`() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":false,"error":"ReferenceError: TOKEN is not defined"}"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("<!DOCTYPE html><html><body>Script function not found</body></html>"),
+        )
+        val client = WebhookClient(endpointUrl = server.url("/exec").toString(), token = "example-token")
+
+        val jsonErr = client.postWorkoutsCsv("Date,Exercise\n")
+        assertFalse(jsonErr.isSuccessful)
+        assertEquals(200, jsonErr.httpCode)
+        assertTrue(jsonErr.responseBody.contains("TOKEN is not defined"))
+
+        val htmlErr = client.postWorkoutsCsv("Date,Exercise\n")
+        assertFalse(htmlErr.isSuccessful)
+        assertEquals(200, htmlErr.httpCode)
+    }
+
+    @Test
+    fun `POST body includes optional weigh-in time and sleep metadata when provided`() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+        val client = WebhookClient(endpointUrl = server.url("/exec").toString(), token = "example-token")
+
+        val result = client.postBodyMetric(
+            date = "2026-12-24",
+            weightKg = 102.2,
+            waistCm = 94.0,
+            sleepHours = 7.4,
+            weightTime = "07:45",
+            sleepStart = "23:40",
+            sleepEnd = "07:05",
+            sleepSource = "AUTO",
+        )
+
+        assertTrue(result.isSuccessful)
+        val parsed = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals("07:45", parsed.getString("weightTime"))
+        assertEquals("23:40", parsed.getString("sleepStart"))
+        assertEquals("07:05", parsed.getString("sleepEnd"))
+        assertEquals("AUTO", parsed.getString("sleepSource"))
+    }
 }

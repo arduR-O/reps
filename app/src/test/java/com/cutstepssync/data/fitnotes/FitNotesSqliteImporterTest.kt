@@ -244,6 +244,36 @@ class FitNotesSqliteImporterTest {
         }
     }
 
+    @Test
+    fun `imports MeasurementUnit join, weigh-in time with earliest-morning win, and default kg Barbell weight`() = runBlocking {
+        val backupFile = File.createTempFile("fitnotes_v24_real_schema_", ".fitnotes", app.cacheDir)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(backupFile, null).use { db ->
+                db.execSQL("CREATE TABLE MeasurementUnit (_id INTEGER PRIMARY KEY, short_name TEXT)")
+                db.execSQL("CREATE TABLE Measurement (_id INTEGER PRIMARY KEY, name TEXT, unit_id INTEGER)")
+                db.execSQL("CREATE TABLE MeasurementRecord (_id INTEGER PRIMARY KEY, measurement_id INTEGER, date TEXT, time TEXT, value REAL, comment TEXT)")
+                db.execSQL("CREATE TABLE Barbell (_id INTEGER PRIMARY KEY, weight REAL, unit INTEGER, exercise_id INTEGER)")
+
+                db.execSQL("INSERT INTO MeasurementUnit VALUES (2, 'kgs'), (4, 'cm')")
+                db.execSQL("INSERT INTO Measurement VALUES (1, 'Bodyweight', 2), (6, 'Waist', 4)")
+                db.execSQL("INSERT INTO MeasurementRecord VALUES (1, 1, '2025-10-12', '09:45:21', 100.11, 'post meal')")
+                db.execSQL("INSERT INTO MeasurementRecord VALUES (2, 1, '2025-10-12', '07:51:37', 99.12, 'fasted')")
+                db.execSQL("INSERT INTO MeasurementRecord VALUES (3, 6, '2025-10-12', '07:55:00', 98.0, '')")
+                db.execSQL("INSERT INTO Barbell VALUES (1, 18.0, 0, 0), (2, 45.0, 1, 0), (3, 20.0, 0, 53)")
+            }
+
+            repository.importFitNotesSqliteFile(backupFile)
+            val savedBody = repository.observeBodyMetrics().first().single()
+            assertEquals(99.12, savedBody.weightKg!!, 0.001)
+            assertEquals(7 * 60 + 51, savedBody.weightTimeMinutes)
+            assertEquals(98.0, savedBody.waistCm!!, 0.001)
+            assertEquals(7 * 60 + 55, savedBody.waistTimeMinutes)
+            assertEquals(18.0, com.cutstepssync.SyncPreferences(app).load().barbellWeightKg, 0.001)
+        } finally {
+            backupFile.delete()
+        }
+    }
+
     private fun createSyntheticFitNotesBackup(file: File) {
         if (file.exists()) file.delete()
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->

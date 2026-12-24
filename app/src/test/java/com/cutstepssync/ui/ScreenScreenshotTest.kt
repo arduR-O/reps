@@ -72,6 +72,7 @@ import com.cutstepssync.ui.screens.TemplateLoadModeDialog
 import com.cutstepssync.ui.screens.TemplatesSheetContent
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
+import com.cutstepssync.ui.theme.RepsPaletteId
 import com.cutstepssync.ui.theme.RepsTheme
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
@@ -146,10 +147,10 @@ class ScreenScreenshotTest {
         BodyMetricEntity("2026-12-17", 76.8, 83.0, 7.9, sleepStartMinutes = 23 * 60 + 25, sleepEndMinutes = 7 * 60 + 19, sleepSource = "MANUAL"),
         BodyMetricEntity("2026-12-18", 76.7, 82.9, 6.9, sleepStartMinutes = 0 * 60 + 15, sleepEndMinutes = 7 * 60 + 9, sleepSource = "AUTO"),
         BodyMetricEntity("2026-12-19", 76.5, 82.6, 7.6, sleepStartMinutes = 23 * 60 + 45, sleepEndMinutes = 7 * 60 + 21, sleepSource = "AUTO"),
-        BodyMetricEntity("2026-12-20", 76.6, 82.6, 8.1, sleepStartMinutes = 23 * 60 + 35, sleepEndMinutes = 7 * 60 + 41, sleepSource = "AUTO"),
-        BodyMetricEntity("2026-12-21", 76.7, 82.5, 7.3, sleepStartMinutes = 23 * 60 + 50, sleepEndMinutes = 7 * 60 + 8, sleepSource = "AUTO"),
-        BodyMetricEntity("2026-12-22", 76.4, 82.3, 7.5, sleepStartMinutes = 23 * 60 + 35, sleepEndMinutes = 7 * 60 + 5, sleepSource = "MANUAL"),
-        BodyMetricEntity("2026-12-23", 76.2, 82.2, 7.4, sleepStartMinutes = 23 * 60 + 40, sleepEndMinutes = 7 * 60 + 5, sleepSource = "AUTO"),
+        BodyMetricEntity("2026-12-20", 76.6, 82.6, 8.1, sleepStartMinutes = 23 * 60 + 35, sleepEndMinutes = 7 * 60 + 41, sleepSource = "AUTO", weightTimeMinutes = 7 * 60 + 50),
+        BodyMetricEntity("2026-12-21", 76.7, 82.5, 7.3, sleepStartMinutes = 23 * 60 + 50, sleepEndMinutes = 7 * 60 + 8, sleepSource = "AUTO", weightTimeMinutes = 7 * 60 + 38),
+        BodyMetricEntity("2026-12-22", 76.4, 82.3, 7.5, sleepStartMinutes = 23 * 60 + 35, sleepEndMinutes = 7 * 60 + 5, sleepSource = "MANUAL", weightTimeMinutes = 7 * 60 + 42),
+        BodyMetricEntity("2026-12-23", 76.2, 82.2, 7.4, sleepStartMinutes = 23 * 60 + 40, sleepEndMinutes = 7 * 60 + 5, sleepSource = "AUTO", weightTimeMinutes = 7 * 60 + 45),
     )
 
     private val fixtureSyncState = PersistedSyncState(
@@ -867,6 +868,7 @@ class ScreenScreenshotTest {
                     onExportRawDb = {},
                     onSetBarbellWeightKg = {},
                     onSetSleepTargetHours = {},
+                    onSetThemePaletteId = {},
                     onSetWebhookConfig = { _, _ -> },
                 )
             }
@@ -874,9 +876,136 @@ class ScreenScreenshotTest {
         composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/16_data_csv_manager.png")
     }
 
+    @Test
+    fun capture24_plateCalculatorCustomBarAndPlates() {
+        val plates = listOf(15.0, 10.0, 5.0, 2.5)
+        val breakdown = WorkoutAnalytics.calculatePlates(58.0, barWeightKg = 18.0, availablePlatesKg = plates)
+        composeRule.setContent {
+            RepsTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RepsColors.Canvas)
+                        .padding(20.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RepsColors.Surface, androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                            .padding(20.dp),
+                    ) {
+                        Text(
+                            text = "Plates · 58 kg",
+                            style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                            color = RepsColors.TextPrimary,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                        com.cutstepssync.ui.screens.PlateCalculatorContent(
+                            weightText = "58",
+                            onWeightTextChange = {},
+                            activeWeight = 58.0,
+                            barWeightKg = 18.0,
+                            enabledPlates = plates,
+                            breakdown = breakdown,
+                            onSelectBarPreset = {},
+                            onOpenCustomBar = {},
+                            onTogglePlate = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/24_plate_calculator_custom.png")
+    }
+
+    @Test
+    fun capture25_logPitchBlackTheme() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(selectedTab = 0, paletteId = RepsPaletteId.PITCH) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/25_log_pitch_black.png")
+    }
+
+    @Test
+    fun capture26_logMonochromeTheme() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(selectedTab = 0, paletteId = RepsPaletteId.MONOCHROME) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/26_log_monochrome.png")
+    }
+
     @Composable
     private fun PhoneShell(
         selectedTab: Int,
+        paletteId: RepsPaletteId = RepsPaletteId.CARBON,
         content: @Composable () -> Unit,
     ) {
         val navItems = listOf(
@@ -885,7 +1014,7 @@ class ScreenScreenshotTest {
             "Stats" to RepsIcons.QueryStats,
             "Body" to RepsIcons.MonitorWeight,
         )
-        RepsTheme {
+        RepsTheme(paletteId = paletteId) {
             Scaffold(
                 containerColor = RepsColors.Canvas,
                 bottomBar = {

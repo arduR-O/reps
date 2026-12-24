@@ -20,11 +20,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -56,6 +58,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -168,12 +172,12 @@ fun FlatPrTag(
             fontSize = 10.sp,
             fontFeatureSettings = "tnum",
         ),
-        color = RepsColors.Accent,
+        color = RepsColors.PrAccent,
         maxLines = 1,
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(RepsColors.AccentSubtle)
-            .border(1.dp, RepsColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+            .background(RepsColors.PrAccentSubtle)
+            .border(1.dp, RepsColors.PrAccent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
@@ -508,4 +512,76 @@ fun formatTonnageCompact(kg: Double): String {
         kg >= 1000.0 -> "${NumberFormat.getIntegerInstance(Locale.US).format(kg.toInt())} kg"
         else -> "${kg.toInt()} kg"
     }
+}
+
+/** Focused numeric input dialog for custom user settings (barbell weight, sleep target, fall-asleep offset). */
+@Composable
+fun CustomNumericValueDialog(
+    title: String,
+    fieldLabel: String,
+    initialValueText: String,
+    rangeHint: String,
+    allowDecimal: Boolean,
+    validator: (Double) -> Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Double) -> Unit,
+) {
+    var text by remember(initialValueText) { mutableStateOf(initialValueText) }
+    val parsed = remember(text, allowDecimal) {
+        val cleaned = text.replace(',', '.').trim()
+        if (allowDecimal) {
+            cleaned.toDoubleOrNull()?.takeIf { it.isFinite() && validator(it) }
+        } else {
+            cleaned.toIntOrNull()?.toDouble()?.takeIf { validator(it) }
+        }
+    }
+    val showError = text.isNotBlank() && parsed == null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RepsColors.Surface,
+        title = {
+            Text(text = title, style = MaterialTheme.typography.titleMedium, color = RepsColors.TextPrimary)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LabeledNumericBox(
+                    label = fieldLabel,
+                    value = text,
+                    onValueChange = { text = it },
+                    isError = showError,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (allowDecimal) KeyboardType.Decimal else KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (parsed != null) onConfirm(parsed) },
+                    ),
+                    onEnterPressed = { if (parsed != null) onConfirm(parsed) },
+                )
+                Text(
+                    text = rangeHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (showError) RepsColors.Alert else RepsColors.TextMuted,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = parsed != null,
+                onClick = { parsed?.let(onConfirm) },
+            ) {
+                Text(
+                    text = "Save",
+                    color = if (parsed != null) RepsColors.Accent else RepsColors.TextMuted,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = RepsColors.TextSecondary)
+            }
+        },
+    )
 }

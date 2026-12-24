@@ -384,7 +384,7 @@ fun SleepDurationBarChart(
                 val baseColor = when {
                     entry.hours >= targetHours -> RepsColors.Gain
                     entry.hours >= targetHours - 0.5 -> RepsColors.ChartBlue
-                    else -> BelowTargetBarColor
+                    else -> RepsColors.Alert.copy(alpha = 0.78f)
                 }
                 val barColor = when {
                     isSelected -> RepsColors.Accent
@@ -440,9 +440,11 @@ fun SleepDurationBarChart(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val nearLow = (targetHours - 0.5).coerceAtLeast(0.0)
+            val nearHigh = (targetHours - 0.1).coerceAtLeast(0.0)
             LegendSwatch(color = RepsColors.Gain.copy(alpha = 0.85f), label = "≥ ${String.format(Locale.US, "%.1f", targetHours)} h")
-            LegendSwatch(color = RepsColors.ChartBlue.copy(alpha = 0.85f), label = "Near")
-            LegendSwatch(color = BelowTargetBarColor, label = "< ${String.format(Locale.US, "%.1f", (targetHours - 0.5).coerceAtLeast(0.0))} h")
+            LegendSwatch(color = RepsColors.ChartBlue.copy(alpha = 0.85f), label = "${String.format(Locale.US, "%.1f", nearLow)}–${String.format(Locale.US, "%.1f", nearHigh)} h")
+            LegendSwatch(color = RepsColors.Alert.copy(alpha = 0.78f), label = "< ${String.format(Locale.US, "%.1f", nearLow)} h")
             LegendDash(color = RepsColors.Accent, label = "Target")
         }
     }

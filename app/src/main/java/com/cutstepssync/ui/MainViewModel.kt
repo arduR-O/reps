@@ -1139,14 +1139,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateBodyCheckIn(date: String, weightKg: Double?, waistCm: Double?) {
+    fun updateBodyCheckIn(
+        date: String,
+        weightKg: Double?,
+        waistCm: Double?,
+        weightTimeMinutes: Int? = null,
+    ) {
         if (_uiState.value.isSavingBody) return
         _uiState.update { it.copy(isSavingBody = true) }
         val isClearingBody = weightKg == null && waistCm == null
         viewModelScope.launch {
             try {
                 runCatching {
-                    repository.updateBodyCheckInLocal(date = date, weightKg = weightKg, waistCm = waistCm)
+                    repository.updateBodyCheckInLocal(
+                        date = date,
+                        weightKg = weightKg,
+                        waistCm = waistCm,
+                        weightTimeMinutes = weightTimeMinutes,
+                    )
                 }.onSuccess { saved ->
                     if (saved != null && weightKg != null) {
                         viewModelScope.launch {
@@ -1360,6 +1370,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.exportBodyMetricsCsv()
     }
 
+    fun exportFitNotesBodyTrackerCsvToUri(uri: Uri) =
+        runTextExport(uri, "Exported FitNotes BodyTracker CSV.", "FitNotes Body export failed") {
+            repository.exportFitNotesBodyTrackerCsv()
+        }
+
     fun exportAppConfigCsvToUri(uri: Uri) = runTextExport(uri, "Exported App Config CSV.", "Config export failed") {
         repository.exportAppConfigCsv()
     }
@@ -1464,6 +1479,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 syncPreferences.setBarbellWeightKg(kg)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+        }
+    }
+
+    fun setAvailablePlatesKg(plates: List<Double>) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setAvailablePlatesKg(plates)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+        }
+    }
+
+    fun setThemePaletteId(paletteId: String) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setThemePaletteId(paletteId)
                 syncPreferences.load()
             }
             _uiState.update { it.copy(persistedSyncState = loaded) }

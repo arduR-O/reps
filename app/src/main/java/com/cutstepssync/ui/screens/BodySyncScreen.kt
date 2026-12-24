@@ -77,6 +77,7 @@ import com.cutstepssync.SdkAvailability
 import com.cutstepssync.data.db.BodyMetricEntity
 import com.cutstepssync.data.sync.WriteBackPermissionStatus
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.domain.sleep.SleepInferenceEngine
 import com.cutstepssync.ui.components.ChartPoint
 import com.cutstepssync.ui.components.CleanLineChart
 import com.cutstepssync.ui.components.ContextActionItem
@@ -84,6 +85,7 @@ import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.FullscreenChartDialog
 import com.cutstepssync.ui.components.LabeledNumericBox
+import com.cutstepssync.ui.components.LabeledTextBox
 import com.cutstepssync.ui.components.RepsSegmentedControl
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.components.clearFocusOnTap
@@ -135,8 +137,8 @@ fun BodySyncScreen(
     onToggleWriteBack: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onOpenSyncHub: () -> Unit = onOpenDataBackup,
-    onUpdateBodyCheckIn: (String, Double?, Double?) -> Unit = { date, w, wa ->
-        onSaveBodyMetric(BodyMetricEntity(date = date, weightKg = w, waistCm = wa), false)
+    onUpdateBodyCheckIn: (String, Double?, Double?, Int?) -> Unit = { date, w, wa, wt ->
+        onSaveBodyMetric(BodyMetricEntity(date = date, weightKg = w, waistCm = wa, weightTimeMinutes = wt), false)
     },
     onSyncAllNow: () -> Unit = {
         onSyncStepsNow()
@@ -215,7 +217,7 @@ fun BodySyncScreen(
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         focusManager.clearFocus(force = false)
         keyboardController?.hide()
-        onUpdateBodyCheckIn(todayKey, parsedWeight, parsedWaist)
+        onUpdateBodyCheckIn(todayKey, parsedWeight, parsedWaist, existingToday?.weightTimeMinutes)
     }
 
     val showWaistChart = chartMetric == BodyChartMetric.WAIST
@@ -309,11 +311,38 @@ fun BodySyncScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Check-In · ${today.format(dateFmt)}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = RepsColors.TextPrimary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Check-In · ${today.format(dateFmt)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RepsColors.TextPrimary,
+                    )
+                    if (existingToday?.weightKg != null) {
+                        val timeText = existingToday.weightTimeMinutes
+                            ?.let(SleepInferenceEngine::formatMinutesOfDay)
+                            ?: "Set time"
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(RepsColors.SurfaceRaised)
+                                .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    editingBodyDate = today
+                                    editingDateAdjustable = false
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            TabularText(
+                                text = timeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RepsColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
                 if (hasBodySaved && !isDirty && !hasInvalidInput) {
                     Text("Saved", style = MaterialTheme.typography.labelMedium, color = RepsColors.Gain)
                 }
@@ -644,12 +673,24 @@ fun BodySyncScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TabularText(
-                            text = dayLabel,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = RepsColors.TextPrimary,
+                        Column(
                             modifier = Modifier.weight(1f),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            TabularText(
+                                text = dayLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = RepsColors.TextPrimary,
+                            )
+                            val timeLabel = rec.weightTimeMinutes?.let(SleepInferenceEngine::formatMinutesOfDay)
+                            if (timeLabel != null) {
+                                TabularText(
+                                    text = timeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RepsColors.TextMuted,
+                                )
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -727,7 +768,7 @@ fun BodySyncScreen(
                     label = "Delete Entry",
                     icon = Icons.Rounded.Delete,
                     destructive = true,
-                    onClick = { onUpdateBodyCheckIn(rec.date, null, null) },
+                    onClick = { onUpdateBodyCheckIn(rec.date, null, null, null) },
                 ),
             ),
         )
@@ -860,12 +901,12 @@ fun BodySyncScreen(
             dateAdjustable = editingDateAdjustable,
             metricsByDate = metricsByDate,
             onDismiss = { editingBodyDate = null },
-            onSave = { targetDate, w, wa ->
-                onUpdateBodyCheckIn(targetDate.toString(), w, wa)
+            onSave = { targetDate, w, wa, wt ->
+                onUpdateBodyCheckIn(targetDate.toString(), w, wa, wt)
                 editingBodyDate = null
             },
             onDelete = { targetDate ->
-                onUpdateBodyCheckIn(targetDate.toString(), null, null)
+                onUpdateBodyCheckIn(targetDate.toString(), null, null, null)
                 editingBodyDate = null
             },
         )
@@ -879,7 +920,7 @@ private fun BodyEntryEditDialog(
     dateAdjustable: Boolean,
     metricsByDate: Map<String, BodyMetricEntity>,
     onDismiss: () -> Unit,
-    onSave: (LocalDate, Double?, Double?) -> Unit,
+    onSave: (LocalDate, Double?, Double?, Int?) -> Unit,
     onDelete: (LocalDate) -> Unit,
 ) {
     var selectedDate by remember(initialDate) { mutableStateOf(initialDate) }
@@ -890,15 +931,21 @@ private fun BodyEntryEditDialog(
     var waistText by remember(selectedDate) {
         mutableStateOf(existing?.waistCm?.let(::formatKgCompact).orEmpty())
     }
+    var weightTimeText by remember(selectedDate) {
+        mutableStateOf(existing?.weightTimeMinutes?.let(SleepInferenceEngine::formatMinutesOfDay).orEmpty())
+    }
 
     val parsedWeight = weightText.replace(',', '.').trim().toDoubleOrNull()
         ?.takeIf { it.isFinite() && it in 20.0..350.0 }
     val parsedWaist = waistText.replace(',', '.').trim().toDoubleOrNull()
         ?.takeIf { it.isFinite() && it in 30.0..300.0 }
+    val parsedWeightTime = weightTimeText.trim().takeIf { it.isNotEmpty() }
+        ?.let(SleepInferenceEngine::parseMinutesOfDay)
     val weightValid = weightText.isBlank() || parsedWeight != null
     val waistValid = waistText.isBlank() || parsedWaist != null
+    val timeValid = weightTimeText.isBlank() || parsedWeightTime != null
     val hasExistingBody = existing?.weightKg != null || existing?.waistCm != null
-    val canSave = weightValid && waistValid && (parsedWeight != null || parsedWaist != null)
+    val canSave = weightValid && waistValid && timeValid && (parsedWeight != null || parsedWaist != null)
 
     val dateLabel = remember(selectedDate, today) {
         val pattern = if (selectedDate.year == today.year) "EEE, MMM d" else "EEE, MMM d, yyyy"
@@ -972,12 +1019,61 @@ private fun BodyEntryEditDialog(
                         keyboardType = KeyboardType.Decimal,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { if (canSave) onSave(selectedDate, parsedWeight, parsedWaist) }),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (canSave) onSave(selectedDate, parsedWeight, parsedWaist, parsedWeightTime) },
+                    ),
                     focusRequester = editWaistFocus,
                 )
-                if (!weightValid || !waistValid) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LabeledTextBox(
+                        label = "Weigh-in Time (HH:mm)",
+                        value = weightTimeText,
+                        onValueChange = { weightTimeText = it },
+                        placeholder = "07:30",
+                        isError = !timeValid,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { if (canSave) onSave(selectedDate, parsedWeight, parsedWaist, parsedWeightTime) },
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selectedDate == today) {
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(RepsColors.SurfaceRaised)
+                                .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val now = java.time.LocalTime.now()
+                                    weightTimeText = String.format(Locale.US, "%02d:%02d", now.hour, now.minute)
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Now",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RepsColors.Accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                if (!weightValid || !waistValid || !timeValid) {
                     Text(
-                        text = if (!weightValid) "Enter weight between 20 and 350 kg" else "Enter waist between 30 and 300 cm",
+                        text = when {
+                            !weightValid -> "Enter weight between 20 and 350 kg"
+                            !waistValid -> "Enter waist between 30 and 300 cm"
+                            else -> "Enter time as 24h HH:mm (e.g. 07:45)"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = RepsColors.Alert,
                     )
@@ -1003,7 +1099,7 @@ private fun BodyEntryEditDialog(
                     }
                     TextButton(
                         enabled = canSave,
-                        onClick = { onSave(selectedDate, parsedWeight, parsedWaist) },
+                        onClick = { onSave(selectedDate, parsedWeight, parsedWaist, parsedWeightTime) },
                     ) {
                         Text(
                             text = "Save",

@@ -24,9 +24,16 @@ data class PersistedSyncState(
     val sleepFallAsleepOffsetMinutes: Int = 10,
     val sleepTargetHours: Double = 7.5,
     val barbellWeightKg: Double = 20.0,
+    val availablePlatesKg: List<Double> = DEFAULT_AVAILABLE_PLATES_KG,
+    val themePaletteId: String = DEFAULT_THEME_PALETTE_ID,
     val webhookUrl: String = WebhookClient.DEFAULT_ENDPOINT_URL,
     val webhookToken: String = WebhookClient.DEFAULT_TOKEN,
-)
+) {
+    companion object {
+        val DEFAULT_AVAILABLE_PLATES_KG: List<Double> = listOf(25.0, 20.0, 15.0, 10.0, 5.0, 2.5, 1.25)
+        const val DEFAULT_THEME_PALETTE_ID: String = "carbon"
+    }
+}
 
 class SyncPreferences(context: Context) {
     private val prefs: SharedPreferences =
@@ -58,9 +65,14 @@ class SyncPreferences(context: Context) {
         lastBodySyncResponse = prefs.getString(KEY_BODY_SYNC_RESPONSE, "") ?: "",
         lastBodySyncSucceeded = prefs.optionalBoolean(KEY_BODY_SYNC_OK),
         healthConnectWriteBackEnabled = prefs.getBoolean(KEY_HC_WRITE_BACK, false),
-        sleepFallAsleepOffsetMinutes = prefs.getInt(KEY_SLEEP_OFFSET_MIN, 10),
+        sleepFallAsleepOffsetMinutes = prefs.getInt(KEY_SLEEP_OFFSET_MIN, 10).coerceIn(0, 60),
         sleepTargetHours = prefs.getFloat(KEY_SLEEP_TARGET_HOURS, 7.5f).toDouble(),
         barbellWeightKg = prefs.getFloat(KEY_BARBELL_WEIGHT_KG, 20.0f).toDouble(),
+        availablePlatesKg = parseAvailablePlates(prefs.getString(KEY_AVAILABLE_PLATES_KG, null)),
+        themePaletteId = prefs.getString(KEY_THEME_PALETTE, PersistedSyncState.DEFAULT_THEME_PALETTE_ID)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: PersistedSyncState.DEFAULT_THEME_PALETTE_ID,
         webhookUrl = if (prefs.contains(KEY_WEBHOOK_URL)) {
             prefs.getString(KEY_WEBHOOK_URL, "").orEmpty().trim()
         } else {
@@ -138,10 +150,27 @@ class SyncPreferences(context: Context) {
         prefs.edit().putFloat(KEY_SLEEP_TARGET_HOURS, hours.coerceIn(4.0, 12.0).toFloat()).apply()
     }
 
-    /** Persist barbell weight in kg for plate calculator (default 20.0 kg). */
+    /** Persist barbell weight in kg for plate calculator (default 20.0 kg; 0 for plate-loaded machines). */
     fun setBarbellWeightKg(kg: Double) {
         if (!kg.isFinite()) return
-        prefs.edit().putFloat(KEY_BARBELL_WEIGHT_KG, kg.coerceIn(5.0, 50.0).toFloat()).apply()
+        prefs.edit().putFloat(KEY_BARBELL_WEIGHT_KG, kg.coerceIn(0.0, 60.0).toFloat()).apply()
+    }
+
+    /** Persist enabled kg plate denominations for the barbell plate calculator. */
+    fun setAvailablePlatesKg(plates: List<Double>) {
+        val sanitized = plates
+            .filter { it.isFinite() && it in 0.25..50.0 }
+            .distinct()
+            .sortedDescending()
+        if (sanitized.isEmpty()) return
+        prefs.edit().putString(KEY_AVAILABLE_PLATES_KG, sanitized.joinToString(",")).apply()
+    }
+
+    /** Persist active color palette ID (carbon, pitch, monochrome, slate). */
+    fun setThemePaletteId(paletteId: String) {
+        val normalized = paletteId.trim().lowercase()
+        if (normalized.isEmpty()) return
+        prefs.edit().putString(KEY_THEME_PALETTE, normalized).apply()
     }
 
     /** Persist custom Apps Script webhook URL and token (empty string disables webhook sync explicitly). */
@@ -194,7 +223,19 @@ class SyncPreferences(context: Context) {
         private const val KEY_SLEEP_OFFSET_MIN = "sleep_fall_asleep_offset_min"
         private const val KEY_SLEEP_TARGET_HOURS = "sleep_target_hours"
         private const val KEY_BARBELL_WEIGHT_KG = "barbell_weight_kg"
+        private const val KEY_AVAILABLE_PLATES_KG = "available_plates_kg"
+        private const val KEY_THEME_PALETTE = "theme_palette"
         private const val KEY_WEBHOOK_URL = "webhook_url"
         private const val KEY_WEBHOOK_TOKEN = "webhook_token"
+
+        fun parseAvailablePlates(raw: String?): List<Double> {
+            if (raw.isNullOrBlank()) return PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG
+            val parsed = raw.split(',', ';', ' ')
+                .mapNotNull { it.trim().toDoubleOrNull() }
+                .filter { it.isFinite() && it in 0.25..50.0 }
+                .distinct()
+                .sortedDescending()
+            return parsed.ifEmpty { PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG }
+        }
     }
 }

@@ -1153,9 +1153,18 @@ object WorkoutAnalytics {
         }
     }
 
-    /** Compute standard Olympic barbell plates per side for a target weight in kg (bounded safely). */
-    fun calculatePlates(targetWeightKg: Double, barWeightKg: Double = 20.0): PlateBreakdown {
-        val safeBar = if (barWeightKg.isFinite() && barWeightKg in 5.0..50.0) barWeightKg else 20.0
+    /** Compute Olympic barbell plates per side for a target weight in kg using the enabled plate set. */
+    fun calculatePlates(
+        targetWeightKg: Double,
+        barWeightKg: Double = 20.0,
+        availablePlatesKg: List<Double> = STANDARD_KG_PLATES,
+    ): PlateBreakdown {
+        val safeBar = if (barWeightKg.isFinite() && barWeightKg in 0.0..60.0) barWeightKg else 20.0
+        val platePool = availablePlatesKg
+            .filter { it.isFinite() && it in 0.25..50.0 }
+            .distinct()
+            .sortedDescending()
+            .ifEmpty { STANDARD_KG_PLATES }
         if (!targetWeightKg.isFinite() || targetWeightKg <= safeBar) {
             return PlateBreakdown(
                 targetWeightKg = if (targetWeightKg.isFinite()) targetWeightKg else 0.0,
@@ -1167,7 +1176,7 @@ object WorkoutAnalytics {
         val boundedTarget = targetWeightKg.coerceAtMost(1000.0)
         var remainingPerSide = (boundedTarget - safeBar) / 2.0
         val plates = mutableListOf<Double>()
-        for (plate in STANDARD_KG_PLATES) {
+        for (plate in platePool) {
             while (remainingPerSide + 0.001 >= plate && plates.size < 40) {
                 plates.add(plate)
                 remainingPerSide -= plate

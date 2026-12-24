@@ -1929,27 +1929,27 @@ fun BarbellPlateVisual(
                 .height(104.dp),
         ) {
             val cy = size.height / 2f
-            val barLeft = 12.dp.toPx()
-            val collarX = size.width * 0.24f
-            val sleeveEnd = size.width - 12.dp.toPx()
+            val barLeft = 10.dp.toPx()
+            val collarX = size.width * 0.34f
+            val sleeveEnd = size.width - 10.dp.toPx()
 
             drawRect(
                 color = Color(0xFF64748B),
-                topLeft = Offset(barLeft, cy - 4.dp.toPx()),
-                size = Size(collarX - barLeft, 8.dp.toPx()),
+                topLeft = Offset(barLeft, cy - 3.5.dp.toPx()),
+                size = Size(collarX - barLeft, 7.dp.toPx()),
             )
             drawRect(
                 color = Color(0xFF94A3B8),
-                topLeft = Offset(collarX, cy - 14.dp.toPx()),
-                size = Size(8.dp.toPx(), 28.dp.toPx()),
+                topLeft = Offset(collarX, cy - 13.dp.toPx()),
+                size = Size(7.dp.toPx(), 26.dp.toPx()),
             )
             drawRect(
                 color = Color(0xFF475569),
-                topLeft = Offset(collarX + 8.dp.toPx(), cy - 6.dp.toPx()),
-                size = Size(sleeveEnd - (collarX + 8.dp.toPx()), 12.dp.toPx()),
+                topLeft = Offset(collarX + 7.dp.toPx(), cy - 5.dp.toPx()),
+                size = Size(sleeveEnd - (collarX + 7.dp.toPx()), 10.dp.toPx()),
             )
 
-            var cursorX = collarX + 12.dp.toPx()
+            var cursorX = collarX + 10.dp.toPx()
             breakdown.platesPerSide.forEach { plateKg ->
                 val plateColor = plateColorForKg(plateKg)
                 val plateHeight = plateHeightDp(plateKg).dp.toPx()
