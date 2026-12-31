@@ -184,7 +184,7 @@ fun StatsOverviewScreen(
         modifier = modifier
             .fillMaxSize()
             .clearFocusOnTap()
-            .background(RepsColors.Canvas),
+            .background(RepsColors.ScreenBackground),
     ) {
         Column(
             modifier = Modifier
@@ -208,7 +208,7 @@ fun StatsOverviewScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Data and config",
+                        contentDescription = "Settings",
                         tint = RepsColors.TextSecondary,
                         modifier = Modifier.size(20.dp),
                     )
@@ -1539,7 +1539,7 @@ fun ExerciseStatsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(RepsColors.Canvas),
+            .background(RepsColors.ScreenBackground),
     ) {
         Row(
             modifier = Modifier

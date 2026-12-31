@@ -695,4 +695,186 @@ object RepsIcons {
         }
     }
 
+    val Palette: ImageVector by lazy {
+        icon("Palette") {
+            fillPath {
+                moveTo(12.0f, 3.0f)
+                curveToRelative(-4.97f, 0.0f, -9.0f, 4.03f, -9.0f, 9.0f)
+                reflectiveCurveToRelative(4.03f, 9.0f, 9.0f, 9.0f)
+                curveToRelative(0.83f, 0.0f, 1.5f, -0.67f, 1.5f, -1.5f)
+                curveToRelative(0.0f, -0.39f, -0.15f, -0.74f, -0.39f, -1.01f)
+                curveToRelative(-0.23f, -0.26f, -0.38f, -0.61f, -0.38f, -0.99f)
+                curveToRelative(0.0f, -0.83f, 0.67f, -1.5f, 1.5f, -1.5f)
+                horizontalLineTo(16.0f)
+                curveToRelative(2.76f, 0.0f, 5.0f, -2.24f, 5.0f, -5.0f)
+                curveToRelative(0.0f, -4.42f, -4.03f, -8.0f, -9.0f, -8.0f)
+                close()
+                moveTo(6.5f, 12.0f)
+                curveToRelative(-0.83f, 0.0f, -1.5f, -0.67f, -1.5f, -1.5f)
+                reflectiveCurveTo(5.67f, 9.0f, 6.5f, 9.0f)
+                reflectiveCurveTo(8.0f, 9.67f, 8.0f, 10.5f)
+                reflectiveCurveTo(7.33f, 12.0f, 6.5f, 12.0f)
+                close()
+                moveTo(9.5f, 8.0f)
+                curveTo(8.67f, 8.0f, 8.0f, 7.33f, 8.0f, 6.5f)
+                reflectiveCurveTo(8.67f, 5.0f, 9.5f, 5.0f)
+                reflectiveCurveTo(11.0f, 5.67f, 11.0f, 6.5f)
+                reflectiveCurveTo(10.33f, 8.0f, 9.5f, 8.0f)
+                close()
+                moveTo(14.5f, 8.0f)
+                curveToRelative(-0.83f, 0.0f, -1.5f, -0.67f, -1.5f, -1.5f)
+                reflectiveCurveTo(13.67f, 5.0f, 14.5f, 5.0f)
+                reflectiveCurveTo(16.0f, 5.67f, 16.0f, 6.5f)
+                reflectiveCurveTo(15.33f, 8.0f, 14.5f, 8.0f)
+                close()
+                moveTo(17.5f, 12.0f)
+                curveToRelative(-0.83f, 0.0f, -1.5f, -0.67f, -1.5f, -1.5f)
+                reflectiveCurveTo(16.67f, 9.0f, 17.5f, 9.0f)
+                reflectiveCurveTo(19.0f, 9.67f, 19.0f, 10.5f)
+                reflectiveCurveTo(18.33f, 12.0f, 17.5f, 12.0f)
+                close()
+            }
+        }
+    }
+
+    val Bedtime: ImageVector by lazy {
+        icon("Bedtime") {
+            fillPath {
+                moveTo(11.65f, 3.46f)
+                curveToRelative(0.27f, -0.71f, -0.36f, -1.45f, -1.12f, -1.34f)
+                curveTo(5.81f, 2.86f, 2.0f, 6.95f, 2.0f, 12.0f)
+                curveToRelative(0.0f, 5.52f, 4.48f, 10.0f, 10.0f, 10.0f)
+                curveToRelative(3.71f, 0.0f, 6.93f, -2.02f, 8.66f, -5.02f)
+                curveToRelative(0.37f, -0.64f, -0.09f, -1.44f, -0.83f, -1.44f)
+                curveToRelative(-0.15f, 0.0f, -0.3f, 0.03f, -0.44f, 0.1f)
+                curveToRelative(-1.02f, 0.48f, -2.16f, 0.74f, -3.39f, 0.74f)
+                curveToRelative(-4.42f, 0.0f, -8.0f, -3.58f, -8.0f, -8.0f)
+                curveToRelative(0.0f, -1.87f, 0.65f, -3.59f, 1.73f, -4.95f)
+                curveToRelative(0.07f, -0.09f, 0.13f, -0.18f, 0.18f, -0.28f)
+                lineToRelative(1.74f, 0.31f)
+                close()
+            }
+        }
+    }
+
+    val CloudSync: ImageVector by lazy {
+        icon("CloudSync") {
+            fillPath {
+                moveTo(19.35f, 10.04f)
+                curveTo(18.67f, 6.59f, 15.64f, 4.0f, 12.0f, 4.0f)
+                curveToRelative(-2.89f, 0.0f, -5.4f, 1.64f, -6.65f, 4.04f)
+                curveTo(2.34f, 8.36f, 0.0f, 10.91f, 0.0f, 14.0f)
+                curveToRelative(0.0f, 3.31f, 2.69f, 6.0f, 6.0f, 6.0f)
+                horizontalLineToRelative(13.0f)
+                curveToRelative(2.76f, 0.0f, 5.0f, -2.24f, 5.0f, -5.0f)
+                curveToRelative(0.0f, -2.64f, -2.05f, -4.78f, -4.65f, -4.96f)
+                close()
+                moveTo(19.0f, 18.0f)
+                horizontalLineTo(6.0f)
+                curveToRelative(-2.21f, 0.0f, -4.0f, -1.79f, -4.0f, -4.0f)
+                curveToRelative(0.0f, -2.05f, 1.53f, -3.76f, 3.56f, -3.97f)
+                lineToRelative(1.07f, -0.11f)
+                lineToRelative(0.5f, -0.95f)
+                curveTo(8.08f, 7.14f, 9.94f, 6.0f, 12.0f, 6.0f)
+                curveToRelative(2.62f, 0.0f, 4.88f, 1.86f, 5.39f, 4.43f)
+                lineToRelative(0.3f, 1.5f)
+                lineToRelative(1.53f, 0.11f)
+                curveToRelative(1.56f, 0.1f, 2.78f, 1.41f, 2.78f, 2.96f)
+                curveToRelative(0.0f, 1.65f, -1.35f, 3.0f, -3.0f, 3.0f)
+                close()
+            }
+        }
+    }
+
+    val Archive: ImageVector by lazy {
+        icon("Archive") {
+            fillPath {
+                moveTo(20.54f, 5.23f)
+                lineToRelative(-1.39f, -1.68f)
+                curveTo(18.88f, 3.21f, 18.47f, 3.0f, 18.0f, 3.0f)
+                horizontalLineTo(6.0f)
+                curveToRelative(-0.47f, 0.0f, -0.88f, 0.21f, -1.16f, 0.55f)
+                lineTo(3.46f, 5.23f)
+                curveTo(3.17f, 5.57f, 3.0f, 6.02f, 3.0f, 6.5f)
+                verticalLineTo(19.0f)
+                curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+                horizontalLineToRelative(14.0f)
+                curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+                verticalLineTo(6.5f)
+                curveToRelative(0.0f, -0.48f, -0.17f, -0.93f, -0.46f, -1.27f)
+                close()
+                moveTo(12.0f, 17.5f)
+                lineTo(6.5f, 12.0f)
+                horizontalLineTo(10.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineToRelative(4.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(3.5f)
+                lineTo(12.0f, 17.5f)
+                close()
+                moveTo(5.12f, 5.0f)
+                lineToRelative(0.81f, -1.0f)
+                horizontalLineToRelative(12.0f)
+                lineToRelative(0.94f, 1.0f)
+                horizontalLineTo(5.12f)
+                close()
+            }
+        }
+    }
+
+    val Tune: ImageVector by lazy {
+        icon("Tune") {
+            fillPath {
+                moveTo(3.0f, 17.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(6.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineTo(3.0f)
+                close()
+                moveTo(3.0f, 5.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(10.0f)
+                verticalLineTo(5.0f)
+                horizontalLineTo(3.0f)
+                close()
+                moveTo(13.0f, 21.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineToRelative(8.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineToRelative(-8.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineToRelative(-2.0f)
+                verticalLineToRelative(6.0f)
+                horizontalLineToRelative(2.0f)
+                close()
+                moveTo(7.0f, 9.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineTo(3.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(4.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(2.0f)
+                verticalLineTo(9.0f)
+                horizontalLineTo(7.0f)
+                close()
+                moveTo(21.0f, 13.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineTo(11.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(10.0f)
+                close()
+                moveTo(15.0f, 9.0f)
+                horizontalLineToRelative(2.0f)
+                verticalLineTo(7.0f)
+                horizontalLineToRelative(4.0f)
+                verticalLineTo(5.0f)
+                horizontalLineToRelative(-4.0f)
+                verticalLineTo(3.0f)
+                horizontalLineToRelative(-2.0f)
+                verticalLineToRelative(6.0f)
+                close()
+            }
+        }
+    }
+
 }

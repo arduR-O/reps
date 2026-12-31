@@ -1,5 +1,18 @@
 package com.cutstepssync.ui.screens
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -10,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,8 +71,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,16 +86,21 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +128,11 @@ import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.components.horizontalLongPressDragOrMenu
 import com.cutstepssync.ui.components.horizontalReorderContainer
 import com.cutstepssync.ui.components.rememberHorizontalReorderState
+import com.cutstepssync.ui.theme.CompanionMood
+import com.cutstepssync.ui.theme.GymCompanionBadge
+import com.cutstepssync.ui.theme.GymCompanionId
+import com.cutstepssync.ui.theme.LocalGymCompanionId
+import com.cutstepssync.ui.theme.MuscleGroupColors
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
 import kotlinx.coroutines.delay
@@ -130,6 +157,8 @@ fun LogScreen(
     selectedDate: LocalDate,
     exercises: List<ExerciseEntity>,
     allSets: List<WorkoutSetWithExercise>,
+    precomputedSetsByDate: Map<String, List<WorkoutSetWithExercise>>? = null,
+    precomputedSetsByExerciseId: Map<Long, List<WorkoutSetEntity>>? = null,
     templates: List<TemplateWithExercises>,
     queuedByDate: Map<String, List<QueuedExerciseSlot>>,
     activeExerciseIdByDate: Map<String, Long>,
@@ -141,8 +170,11 @@ fun LogScreen(
     availablePlatesKg: List<Double> = com.cutstepssync.PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG,
     allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
     activeTemplateNameByDate: Map<String, String> = emptyMap(),
+    sessionModeByDate: Map<String, Boolean> = emptyMap(),
+    guidedSessionsEnabled: Boolean = false,
     onSelectDate: (LocalDate) -> Unit,
     onSelectExercise: (LocalDate, Long) -> Unit,
+    onSetSessionMode: (LocalDate, Boolean) -> Unit = { _, _ -> },
     onAddExerciseToDate: (LocalDate, ExerciseEntity) -> Unit,
     onRemoveExerciseFromDate: (LocalDate, Long) -> Unit = { _, _ -> },
     onRemoveExerciseWithSetsFromDate: (LocalDate, Long, (String, () -> Unit) -> Unit) -> Unit = { _, _, _ -> },
@@ -211,6 +243,24 @@ fun LogScreen(
     val latestOnSelectDate by rememberUpdatedState(onSelectDate)
     var lastEmittedPagerDate by remember { mutableStateOf<LocalDate?>(null) }
     var isDraggingQueuePill by remember { mutableStateOf(false) }
+    val localSessionModeByDate = remember { mutableStateMapOf<String, Boolean>() }
+    val localActiveExerciseIdByDate = remember { mutableStateMapOf<String, Long>() }
+
+    LaunchedEffect(guidedSessionsEnabled) {
+        if (!guidedSessionsEnabled) {
+            localSessionModeByDate.clear()
+        }
+    }
+
+    fun setSessionMode(date: LocalDate, inSession: Boolean) {
+        localSessionModeByDate[date.toString()] = inSession
+        onSetSessionMode(date, inSession)
+    }
+
+    fun selectExercise(date: LocalDate, exerciseId: Long) {
+        localActiveExerciseIdByDate[date.toString()] = exerciseId
+        onSelectExercise(date, exerciseId)
+    }
 
     LaunchedEffect(selectedDate, pagerAnchorDate) {
         if (selectedDate == lastEmittedPagerDate) {
@@ -262,8 +312,8 @@ fun LogScreen(
     var editingExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
 
     val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
-    val setsByDate = remember(allSets) { allSets.groupBy { it.set.date } }
-    val setsByExerciseId = remember(allSets) {
+    val setsByDate = precomputedSetsByDate ?: remember(allSets) { allSets.groupBy { it.set.date } }
+    val setsByExerciseId = precomputedSetsByExerciseId ?: remember(allSets) {
         allSets.groupBy { it.exercise.id }.mapValues { (_, items) -> items.map { it.set } }
     }
     val currentDateKey = selectedDate.toString()
@@ -273,6 +323,24 @@ fun LogScreen(
             currentDaySets.forEach { add(it.exercise.id) }
             queuedByDate[currentDateKey].orEmpty().forEach { add(it.exerciseId) }
         }
+    }
+
+    fun isDateInSessionMode(date: LocalDate): Boolean {
+        val key = date.toString()
+        val queued = queuedByDate[key].orEmpty()
+        val sets = setsByDate[key].orEmpty()
+        if (queued.isEmpty() && sets.isEmpty()) return false
+        return sessionModeByDate[key]
+            ?: localSessionModeByDate[key]
+            ?: (date == today && queued.isNotEmpty() && guidedSessionsEnabled)
+    }
+
+    val currentInSession = isDateInSessionMode(selectedDate)
+
+    BackHandler(enabled = currentInSession) {
+        focusManager.clearFocus(force = false)
+        keyboardController?.hide()
+        setSessionMode(selectedDate, false)
     }
 
     fun copyDayWorkoutToClipboard(date: LocalDate) {
@@ -294,13 +362,14 @@ fun LogScreen(
         onShowMessage("Copied workout to clipboard")
     }
 
-    fun requestTemplateLoad(date: LocalDate, tpl: TemplateWithExercises) {
+    fun requestTemplateLoad(date: LocalDate, tpl: TemplateWithExercises, enterSession: Boolean = guidedSessionsEnabled) {
         val dateKey = date.toString()
         val hasExisting = setsByDate[dateKey].orEmpty().isNotEmpty() ||
             queuedByDate[dateKey].orEmpty().isNotEmpty()
         if (hasExisting) {
             pendingTemplateLoad = date to tpl
         } else {
+            setSessionMode(date, enterSession)
             onApplyTemplate(date, tpl, TemplateLoadMode.REPLACE)
         }
     }
@@ -320,7 +389,7 @@ fun LogScreen(
         modifier = modifier
             .fillMaxSize()
             .clearFocusOnTap()
-            .background(RepsColors.Canvas),
+            .background(RepsColors.ScreenBackground),
     ) {
         // Single-row top bar sized so past dates + Today + Finish + icons never crush at fontScale 1.25+
         Row(
@@ -349,9 +418,10 @@ fun LogScreen(
                     )
                 }
 
+                val todayDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
                 val yearDateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, ''yy", Locale.US) }
                 val dateLabel = when {
-                    selectedDate == today -> "Today, ${selectedDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))}"
+                    selectedDate == today -> "Today, ${selectedDate.format(todayDateFmt)}"
                     selectedDate.year != today.year -> selectedDate.format(yearDateFmt)
                     else -> selectedDate.format(dateFormatter)
                 }
@@ -373,45 +443,65 @@ fun LogScreen(
                 )
 
                 val canGoNextDay = selectedDate.isBefore(today)
-                IconButton(
-                    onClick = {
-                        scope.launch {
-                            pagerState.animateScrollToPage(
-                                (pagerState.currentPage + 1).coerceAtMost(maxPageIndex),
-                            )
-                        }
-                    },
-                    enabled = canGoNextDay,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "Next day",
-                        tint = if (canGoNextDay) RepsColors.TextSecondary else RepsColors.BorderStrong,
-                    )
+                if (canGoNextDay) {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    (pagerState.currentPage + 1).coerceAtMost(maxPageIndex),
+                                )
+                            }
+                        },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Next day",
+                            tint = RepsColors.TextSecondary,
+                        )
+                    }
                 }
 
                 if (selectedDate != today) {
-                    Box(
+                    val isAfterToday = selectedDate.isAfter(today)
+                    if (!canGoNextDay) Spacer(modifier = Modifier.width(6.dp))
+                    Row(
                         modifier = Modifier
-                            .heightIn(min = 28.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(7.dp))
                             .background(RepsColors.Surface)
-                            .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
+                            .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(7.dp))
                             .clickable {
                                 val todayPage = (DAY_PAGER_CENTER + ChronoUnit.DAYS.between(pagerAnchorDate, today).toInt())
                                     .coerceIn(0, DAY_PAGER_CENTER * 2)
                                 scope.launch { pagerState.animateScrollToPage(todayPage) }
                             }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        if (isAfterToday) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = null,
+                                tint = RepsColors.Accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                         Text(
-                            text = if (selectedDate.isAfter(today)) "← Today" else "Today →",
+                            text = "Today",
                             style = MaterialTheme.typography.labelSmall,
                             color = RepsColors.Accent,
                             maxLines = 1,
                         )
+                        if (!isAfterToday) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = RepsColors.Accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -424,12 +514,12 @@ fun LogScreen(
                 if (currentDaySets.isNotEmpty() && selectedDate == today) {
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 30.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(7.dp))
                             .background(RepsColors.GainSubtle)
-                            .border(1.dp, RepsColors.Gain.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .border(1.dp, RepsColors.Gain.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
                             .clickable { showFinishSheet = true }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -439,7 +529,7 @@ fun LogScreen(
                             maxLines = 1,
                         )
                     }
-                    Spacer(modifier = Modifier.width(2.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                 }
                 IconButton(
                     onClick = { showTemplatesSheet = true },
@@ -469,22 +559,28 @@ fun LogScreen(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
-            userScrollEnabled = !isDraggingQueuePill,
+            userScrollEnabled = !currentInSession && !isDraggingQueuePill,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
         ) { page ->
             val pageDate = pagerAnchorDate.plusDays((page - DAY_PAGER_CENTER).toLong())
+            val pageKey = pageDate.toString()
             DayWorkoutPage(
                 date = pageDate,
                 exercises = exercises,
-                daySets = setsByDate[pageDate.toString()].orEmpty(),
+                daySets = setsByDate[pageKey].orEmpty(),
                 setsByExerciseId = setsByExerciseId,
                 templates = templates,
-                queuedSlots = queuedByDate[pageDate.toString()].orEmpty(),
-                explicitActiveExerciseId = activeExerciseIdByDate[pageDate.toString()],
+                queuedSlots = queuedByDate[pageKey].orEmpty(),
+                explicitActiveExerciseId = activeExerciseIdByDate[pageKey] ?: localActiveExerciseIdByDate[pageKey],
+                activeTemplateName = activeTemplateNameByDate[pageKey],
+                isSessionMode = isDateInSessionMode(pageDate),
+                guidedSessionsEnabled = guidedSessionsEnabled,
+                isPageVisible = page == pagerState.settledPage,
                 isLoggingSet = isLoggingSet,
-                onSelectExercise = { exId -> onSelectExercise(pageDate, exId) },
+                onSetSessionMode = { inSession -> setSessionMode(pageDate, inSession) },
+                onSelectExercise = { exId -> selectExercise(pageDate, exId) },
                 onReorderExerciseByIds = { fromId, toId -> onReorderExerciseInDateByIds(pageDate, fromId, toId) },
                 onDraggingQueueChange = { isDraggingQueuePill = it },
                 onRemoveExerciseFromQueue = { exId -> onRemoveExerciseFromDate(pageDate, exId) },
@@ -637,10 +733,12 @@ fun LogScreen(
             todayExerciseIds = todayExerciseIds,
             onDismiss = { showExerciseSearchSheet = false },
             onSelectExercise = { ex ->
+                setSessionMode(selectedDate, true)
                 onAddExerciseToDate(selectedDate, ex)
                 showExerciseSearchSheet = false
             },
             onCreateExercise = { name, category, type ->
+                setSessionMode(selectedDate, true)
                 onCreateAndAddExercise(selectedDate, name, category, type)
                 showExerciseSearchSheet = false
             },
@@ -658,10 +756,12 @@ fun LogScreen(
             isToday = targetDate == today,
             onDismiss = { pendingTemplateLoad = null },
             onReplace = {
+                setSessionMode(targetDate, guidedSessionsEnabled)
                 onApplyTemplate(targetDate, tpl, TemplateLoadMode.REPLACE)
                 pendingTemplateLoad = null
             },
             onAppend = {
+                setSessionMode(targetDate, guidedSessionsEnabled)
                 onApplyTemplate(targetDate, tpl, TemplateLoadMode.APPEND)
                 pendingTemplateLoad = null
             },
@@ -819,6 +919,7 @@ fun LogScreen(
             onCopyWorkoutText = { copyDayWorkoutToClipboard(selectedDate) },
             onOpenSyncSettings = onOpenSyncSettings,
             onConfirmFinish = { writeToHc ->
+                setSessionMode(selectedDate, false)
                 onFinishWorkout(selectedDate, writeToHc)
                 showFinishSheet = false
             },
@@ -904,7 +1005,12 @@ private fun DayWorkoutPage(
     templates: List<TemplateWithExercises>,
     queuedSlots: List<QueuedExerciseSlot>,
     explicitActiveExerciseId: Long?,
+    activeTemplateName: String?,
+    isSessionMode: Boolean,
+    guidedSessionsEnabled: Boolean = false,
+    isPageVisible: Boolean,
     isLoggingSet: Boolean,
+    onSetSessionMode: (Boolean) -> Unit,
     onSelectExercise: (Long) -> Unit,
     onReorderExerciseByIds: (Long, Long) -> Unit = { _, _ -> },
     onDraggingQueueChange: (Boolean) -> Unit = {},
@@ -939,13 +1045,6 @@ private fun DayWorkoutPage(
     onCommentSet: (WorkoutSetEntity) -> Unit,
     onDeleteSet: (WorkoutSetEntity) -> Unit,
 ) {
-    val dateKey = date.toString()
-    val haptic = LocalHapticFeedback.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val scope = rememberCoroutineScope()
-    @OptIn(ExperimentalLayoutApi::class)
-    val imeVisible = WindowInsets.isImeVisible
     val exerciseById = remember(exercises, templates) {
         buildMap {
             templates.forEach { tpl ->
@@ -972,6 +1071,9 @@ private fun DayWorkoutPage(
 
     if (queueEntries.isEmpty()) {
         EmptyDayState(
+            isToday = isToday,
+            isPageVisible = isPageVisible,
+            guidedSessionsEnabled = guidedSessionsEnabled,
             templates = templates,
             onApplyTemplate = onApplyTemplate,
             onEditTemplate = onEditTemplate,
@@ -983,11 +1085,747 @@ private fun DayWorkoutPage(
         return
     }
 
-    val activeIndex = remember(queueEntries, explicitActiveExerciseId) {
-        val idx = queueEntries.indexOfFirst { it.first.id == explicitActiveExerciseId }
+    AnimatedContent(
+        targetState = isSessionMode,
+        transitionSpec = {
+            if (targetState) {
+                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(200)))
+                    .togetherWith(slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 6 } + fadeOut(tween(160)))
+            } else {
+                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 5 } + fadeIn(tween(200)))
+                    .togetherWith(slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(160)))
+            }.using(SizeTransform(clip = false))
+        },
+        label = "DayWorkoutModeTransition",
+    ) { inSession ->
+        if (!inSession) {
+            FitNotesDayOverview(
+                date = date,
+                isToday = isToday,
+                isPageVisible = isPageVisible,
+                activeTemplateName = activeTemplateName,
+                queueEntries = queueEntries,
+                daySets = daySets,
+                onOpenExerciseInSession = { exId ->
+                    onSelectExercise(exId)
+                    onSetSessionMode(true)
+                },
+                onEnterSession = {
+                    val targetId = explicitActiveExerciseId
+                        ?.takeIf { id -> queueEntries.any { it.first.id == id } }
+                        ?: queueEntries.first().first.id
+                    onSelectExercise(targetId)
+                    onSetSessionMode(true)
+                },
+                onCopyDayWorkout = onCopyDayWorkout,
+                onOpenAddExercise = onOpenAddExercise,
+                onOpenTemplates = onOpenTemplates,
+                onReplaceExerciseRequest = onReplaceExerciseRequest,
+                onOpenEditExercise = onOpenEditExercise,
+                onOpenExerciseStats = onOpenExerciseStats,
+                onOpenQueueManager = onOpenQueueManager,
+                onRemoveExerciseFromQueue = onRemoveExerciseFromQueue,
+                onRequestRemoveExerciseWithSets = onRequestRemoveExerciseWithSets,
+                onEditSet = onEditSet,
+                onCommentSet = onCommentSet,
+                onDeleteSet = onDeleteSet,
+            )
+        } else {
+            GuidedSessionContent(
+                date = date,
+                isToday = isToday,
+                isPageVisible = isPageVisible,
+                queueEntries = queueEntries,
+                daySets = daySets,
+                setsByExerciseId = setsByExerciseId,
+                explicitActiveExerciseId = explicitActiveExerciseId,
+                isLoggingSet = isLoggingSet,
+                onExitToOverview = { onSetSessionMode(false) },
+                onSelectExercise = onSelectExercise,
+                onReorderExerciseByIds = onReorderExerciseByIds,
+                onDraggingQueueChange = onDraggingQueueChange,
+                onRemoveExerciseFromQueue = onRemoveExerciseFromQueue,
+                onRequestRemoveExerciseWithSets = onRequestRemoveExerciseWithSets,
+                onReplaceExerciseRequest = onReplaceExerciseRequest,
+                onOpenQueueManager = onOpenQueueManager,
+                onOpenExerciseStats = onOpenExerciseStats,
+                onOpenEditExercise = onOpenEditExercise,
+                onOpenExerciseNotes = onOpenExerciseNotes,
+                onOpenPlateCalc = onOpenPlateCalc,
+                onCopyDayWorkout = onCopyDayWorkout,
+                onOpenFinishSheet = onOpenFinishSheet,
+                onLogSet = onLogSet,
+                onEditSet = onEditSet,
+                onCommentSet = onCommentSet,
+                onDeleteSet = onDeleteSet,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun FitNotesDayOverview(
+    date: LocalDate,
+    isToday: Boolean,
+    isPageVisible: Boolean,
+    activeTemplateName: String?,
+    queueEntries: List<Pair<ExerciseEntity, QueuedExerciseSlot>>,
+    daySets: List<WorkoutSetWithExercise>,
+    onOpenExerciseInSession: (Long) -> Unit,
+    onEnterSession: () -> Unit,
+    onCopyDayWorkout: () -> Unit,
+    onOpenAddExercise: () -> Unit,
+    onOpenTemplates: () -> Unit,
+    onReplaceExerciseRequest: (ExerciseEntity) -> Unit,
+    onOpenEditExercise: (ExerciseEntity) -> Unit,
+    onOpenExerciseStats: (Long) -> Unit,
+    onOpenQueueManager: () -> Unit,
+    onRemoveExerciseFromQueue: (Long) -> Unit,
+    onRequestRemoveExerciseWithSets: (ExerciseEntity, Int) -> Unit,
+    onEditSet: (WorkoutSetEntity) -> Unit,
+    onCommentSet: (WorkoutSetEntity) -> Unit,
+    onDeleteSet: (WorkoutSetEntity) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val companionId = LocalGymCompanionId.current
+    val dateKey = date.toString()
+
+    val setsByExId = remember(daySets) {
+        daySets.groupBy { it.exercise.id }.mapValues { (_, list) -> list.map { it.set } }
+    }
+    val totalSets = daySets.size
+    val totalTonnage = remember(daySets) {
+        daySets.sumOf { (it.set.weightKg ?: 0.0) * (it.set.reps ?: 0) }
+    }
+    val prCount = remember(daySets) {
+        daySets.count { it.set.isE1rmPr || it.set.isWeightPr || it.set.isRepPr }
+    }
+    val timeSpanLabel = remember(daySets, dateKey) {
+        val validTimes = daySets.mapNotNull { item ->
+            WorkoutTimeAndText.formatSameDayClockTime(item.set.date, item.set.timestamp)
+                ?.let { item.set.timestamp to it }
+        }.sortedBy { it.first }
+        when {
+            validTimes.isEmpty() -> null
+            validTimes.first().second == validTimes.last().second -> validTimes.first().second
+            else -> "${validTimes.first().second}–${validTimes.last().second}"
+        }
+    }
+    val hasUnlogged = remember(queueEntries, setsByExId) {
+        queueEntries.any { (ex, _) -> setsByExId[ex.id].isNullOrEmpty() }
+    }
+    val allTargetsMet = remember(queueEntries, setsByExId) {
+        queueEntries.isNotEmpty() && queueEntries.all { (ex, slot) ->
+            val logged = setsByExId[ex.id]?.size ?: 0
+            if (slot.targetSets != null) logged >= slot.targetSets else logged > 0
+        }
+    }
+
+    var contextExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
+    var contextSet by remember { mutableStateOf<Pair<WorkoutSetEntity, ExerciseType>?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "day_summary_card") {
+            val statsLine = buildList {
+                add(if (queueEntries.size == 1) "1 exercise" else "${queueEntries.size} exercises")
+                add(if (totalSets == 1) "1 set" else "$totalSets sets")
+                if (totalTonnage > 0.0) add(formatVolumeWithCommas(totalTonnage))
+            }.joinToString(" · ")
+
+            FlatCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Row 1: Companion + Title/PR + Primary CTA (never squeezes stats or Copy workout)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (companionId != GymCompanionId.NONE) {
+                            GymCompanionBadge(
+                                companionId = companionId,
+                                mood = if (allTargetsMet || (!isToday && totalSets > 0)) {
+                                    CompanionMood.TARGET_DONE
+                                } else {
+                                    CompanionMood.IDLE
+                                },
+                                width = 42.dp,
+                                height = 34.dp,
+                                animate = isPageVisible,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = activeTemplateName ?: if (isToday) "Today's Workout" else "Workout Session",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = RepsColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (prCount > 0) {
+                                    FlatPrTag(label = if (prCount == 1) "1 PR" else "$prCount PRs")
+                                }
+                            }
+                            if (timeSpanLabel != null) {
+                                TabularText(
+                                    text = timeSpanLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RepsColors.TextMuted,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(RepsColors.Accent)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onEnterSession()
+                                }
+                                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    isToday && totalSets == 0 -> "Start"
+                                    isToday && hasUnlogged -> "Resume"
+                                    else -> "Log Sets"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = RepsColors.OnAccent,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = RepsColors.OnAccent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
+                    // Row 2: Full-width stats + single-line Copy workout (zero truncation or awkward wrap)
+                    HorizontalDivider(color = RepsColors.Border.copy(alpha = 0.65f), thickness = 1.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TabularText(
+                            text = statsLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RepsColors.TextSecondary,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (totalSets > 0) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 34.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onCopyDayWorkout)
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = RepsIcons.ContentCopy,
+                                    contentDescription = "Copy day workout",
+                                    tint = RepsColors.Accent,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "Copy workout",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = RepsColors.Accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        items(queueEntries, key = { it.first.id }) { (exercise, slot) ->
+            val exSets = setsByExId[exercise.id].orEmpty()
+            val targetSets = slot.targetSets
+            val targetMet = targetSets != null && exSets.size >= targetSets
+            val targetScheme = slot.formatTargetScheme(exercise.type)
+            val categoryColor = MuscleGroupColors.colorFor(exercise.category)
+
+            FlatCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp)
+                        .combinedClickable(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenExerciseInSession(exercise.id)
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                contextExercise = exercise
+                            },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(categoryColor),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = exercise.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = RepsColors.TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = exercise.category,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RepsColors.TextMuted,
+                            )
+                            if (targetScheme != null) {
+                                TabularText(
+                                    text = targetScheme,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = RepsColors.Accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(RepsColors.AccentSubtle)
+                                        .border(1.dp, RepsColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val badgeText = when {
+                            targetSets != null -> "${exSets.size}/$targetSets"
+                            exSets.size == 1 -> "1 set"
+                            else -> "${exSets.size} sets"
+                        }
+                        TabularText(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = when {
+                                targetMet -> RepsColors.Gain
+                                exSets.isNotEmpty() -> RepsColors.TextSecondary
+                                else -> RepsColors.TextMuted
+                            },
+                        )
+                        if (targetMet) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = RepsColors.Gain,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Open in session",
+                            tint = RepsColors.TextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+
+                if (exSets.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clickable { onOpenExerciseInSession(exercise.id) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "No sets logged yet · Tap to log",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RepsColors.TextMuted,
+                        )
+                    }
+                } else {
+                    exSets.forEachIndexed { idx, set ->
+                        val hasPr = set.isE1rmPr || set.isWeightPr || set.isRepPr
+                        val hasComment = !set.comment.isNullOrBlank()
+                        val clockLabel = remember(set.date, set.timestamp) {
+                            WorkoutTimeAndText.formatSameDayClockTime(set.date, set.timestamp)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp)
+                                .combinedClickable(
+                                    onClick = { onEditSet(set) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextSet = set to exercise.type
+                                    },
+                                )
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                TabularText(
+                                    text = "${idx + 1}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RepsColors.TextSecondary,
+                                    modifier = Modifier.widthIn(min = 18.dp),
+                                )
+                                TabularText(
+                                    text = formatSetPrimaryLabel(set, exercise.type),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                                    color = RepsColors.TextPrimary,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (hasComment) {
+                                    IconButton(
+                                        onClick = { onCommentSet(set) },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = RepsIcons.Chat,
+                                            contentDescription = "View or edit set note",
+                                            tint = RepsColors.Accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                if (hasPr) {
+                                    val isCardioOrTimed = exercise.type == ExerciseType.DISTANCE_TIME ||
+                                        exercise.type == ExerciseType.TIME
+                                    val prTag = when {
+                                        set.isE1rmPr -> "1RM PR"
+                                        set.isWeightPr -> if (isCardioOrTimed) "Dist PR" else "Weight PR"
+                                        else -> if (isCardioOrTimed) "Time PR" else "Rep PR"
+                                    }
+                                    FlatPrTag(label = prTag)
+                                }
+                                if (clockLabel != null) {
+                                    TabularText(
+                                        text = clockLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RepsColors.TextMuted,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.widthIn(min = 38.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (idx < exSets.lastIndex) {
+                            HorizontalDivider(
+                                color = RepsColors.Border.copy(alpha = 0.65f),
+                                thickness = 0.5.dp,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "overview_footer_actions") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onOpenAddExercise,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = RepsColors.Accent, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Exercise", color = RepsColors.TextPrimary, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onOpenTemplates,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
+                ) {
+                    Icon(RepsIcons.Layers, contentDescription = null, tint = RepsColors.TextSecondary, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Templates", color = RepsColors.TextPrimary, maxLines = 1)
+                }
+            }
+        }
+    }
+
+    contextExercise?.let { targetEx ->
+        val loggedCount = setsByExId[targetEx.id]?.size ?: 0
+        ContextActionSheet(
+            title = targetEx.name,
+            subtitle = listOfNotNull(
+                targetEx.category,
+                if (loggedCount > 0) "$loggedCount sets logged" else null,
+            ).joinToString(" · "),
+            onDismiss = { contextExercise = null },
+            actions = buildList {
+                add(
+                    ContextActionItem(
+                        label = "Open in Session",
+                        icon = RepsIcons.FitnessCenter,
+                        onClick = { onOpenExerciseInSession(targetEx.id) },
+                    ),
+                )
+                add(
+                    ContextActionItem(
+                        label = "Replace Exercise",
+                        icon = RepsIcons.SwapHoriz,
+                        onClick = { onReplaceExerciseRequest(targetEx) },
+                    ),
+                )
+                add(
+                    ContextActionItem(
+                        label = "Edit Exercise & Cue",
+                        icon = Icons.Rounded.Edit,
+                        onClick = { onOpenEditExercise(targetEx) },
+                    ),
+                )
+                add(
+                    ContextActionItem(
+                        label = "Exercise History & Stats",
+                        icon = RepsIcons.History,
+                        onClick = { onOpenExerciseStats(targetEx.id) },
+                    ),
+                )
+                if (queueEntries.size > 1) {
+                    add(
+                        ContextActionItem(
+                            label = "Reorder / Manage Day",
+                            icon = RepsIcons.DragHandle,
+                            onClick = onOpenQueueManager,
+                        ),
+                    )
+                }
+                add(
+                    ContextActionItem(
+                        label = if (loggedCount == 0) "Remove from Day" else "Remove Exercise & $loggedCount Sets",
+                        icon = Icons.Rounded.Delete,
+                        destructive = true,
+                        onClick = {
+                            if (loggedCount == 0) {
+                                onRemoveExerciseFromQueue(targetEx.id)
+                            } else {
+                                onRequestRemoveExerciseWithSets(targetEx, loggedCount)
+                            }
+                        },
+                    ),
+                )
+            },
+        )
+    }
+
+    contextSet?.let { (set, exType) ->
+        val hasNote = !set.comment.isNullOrBlank()
+        val clockLabel = WorkoutTimeAndText.formatSameDayClockTime(set.date, set.timestamp)
+        ContextActionSheet(
+            title = formatSetPrimaryLabel(set, exType),
+            subtitle = listOfNotNull(
+                clockLabel?.let { "Logged at $it" },
+                set.comment?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ").takeIf { it.isNotEmpty() },
+            onDismiss = { contextSet = null },
+            actions = listOf(
+                ContextActionItem(
+                    label = "Edit Set",
+                    icon = Icons.Rounded.Edit,
+                    onClick = { onEditSet(set) },
+                ),
+                ContextActionItem(
+                    label = if (hasNote) "View / Edit Note" else "Add Note",
+                    icon = RepsIcons.Chat,
+                    onClick = { onCommentSet(set) },
+                ),
+                ContextActionItem(
+                    label = "Delete Set",
+                    icon = Icons.Rounded.Delete,
+                    destructive = true,
+                    onClick = { onDeleteSet(set) },
+                ),
+            ),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GuidedSessionContent(
+    date: LocalDate,
+    isToday: Boolean,
+    isPageVisible: Boolean,
+    queueEntries: List<Pair<ExerciseEntity, QueuedExerciseSlot>>,
+    daySets: List<WorkoutSetWithExercise>,
+    setsByExerciseId: Map<Long, List<WorkoutSetEntity>>,
+    explicitActiveExerciseId: Long?,
+    isLoggingSet: Boolean,
+    onExitToOverview: () -> Unit,
+    onSelectExercise: (Long) -> Unit,
+    onReorderExerciseByIds: (Long, Long) -> Unit,
+    onDraggingQueueChange: (Boolean) -> Unit,
+    onRemoveExerciseFromQueue: (Long) -> Unit,
+    onRequestRemoveExerciseWithSets: (ExerciseEntity, Int) -> Unit,
+    onReplaceExerciseRequest: (ExerciseEntity) -> Unit,
+    onOpenQueueManager: () -> Unit,
+    onOpenExerciseStats: (Long) -> Unit,
+    onOpenEditExercise: (ExerciseEntity) -> Unit,
+    onOpenExerciseNotes: (ExerciseEntity) -> Unit,
+    onOpenPlateCalc: (Double, (Double) -> Unit) -> Unit,
+    onCopyDayWorkout: () -> Unit,
+    onOpenFinishSheet: () -> Unit,
+    onLogSet: (
+        exerciseId: Long,
+        weightKg: Double?,
+        reps: Int?,
+        distance: Double?,
+        distanceUnit: String?,
+        durationSec: Int?,
+        comment: String?,
+        onSaved: (isPr: Boolean) -> Unit,
+    ) -> Unit,
+    onEditSet: (WorkoutSetEntity) -> Unit,
+    onCommentSet: (WorkoutSetEntity) -> Unit,
+    onDeleteSet: (WorkoutSetEntity) -> Unit,
+) {
+    val dateKey = date.toString()
+    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    @OptIn(ExperimentalLayoutApi::class)
+    val imeVisible = WindowInsets.isImeVisible
+
+    var selectedExerciseId by remember(dateKey) { mutableStateOf(explicitActiveExerciseId) }
+    LaunchedEffect(explicitActiveExerciseId) {
+        if (explicitActiveExerciseId != null) {
+            selectedExerciseId = explicitActiveExerciseId
+        }
+    }
+
+    val activeIndex = remember(queueEntries, selectedExerciseId) {
+        val idx = queueEntries.indexOfFirst { it.first.id == selectedExerciseId }
         if (idx >= 0) idx else 0
     }
-    val (activeExercise, activeSlot) = queueEntries[activeIndex]
+    val activeExercise = queueEntries[activeIndex].first
+
+    val exercisePagerState = rememberPagerState(
+        initialPage = activeIndex.coerceIn(0, (queueEntries.size - 1).coerceAtLeast(0)),
+        pageCount = { queueEntries.size },
+    )
+    var programmaticTargetPage by remember(dateKey) { mutableStateOf<Int?>(null) }
+    var lastSyncedExerciseId by remember(dateKey) { mutableStateOf<Long?>(activeExercise.id) }
+    val latestQueueEntries by rememberUpdatedState(queueEntries)
+    val latestSelectedId by rememberUpdatedState(selectedExerciseId)
+    val latestOnSelectExercise by rememberUpdatedState(onSelectExercise)
+
+    val queueIdsKey = remember(queueEntries) { queueEntries.map { it.first.id } }
+    LaunchedEffect(activeIndex, queueIdsKey) {
+        val target = activeIndex.coerceIn(0, (queueEntries.size - 1).coerceAtLeast(0))
+        val targetId = queueEntries.getOrNull(target)?.first?.id
+        if (exercisePagerState.currentPage != target) {
+            programmaticTargetPage = target
+            if (targetId == lastSyncedExerciseId) {
+                exercisePagerState.scrollToPage(target)
+            } else {
+                exercisePagerState.animateScrollToPage(target)
+            }
+            if (exercisePagerState.currentPage == target) {
+                programmaticTargetPage = null
+            }
+        } else {
+            programmaticTargetPage = null
+        }
+        lastSyncedExerciseId = targetId
+    }
+
+    LaunchedEffect(exercisePagerState) {
+        snapshotFlow { exercisePagerState.settledPage }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { settled ->
+                val pending = programmaticTargetPage
+                if (pending != null) {
+                    if (settled == pending) programmaticTargetPage = null
+                    return@collect
+                }
+                val entry = latestQueueEntries.getOrNull(settled) ?: return@collect
+                if (entry.first.id != latestSelectedId) {
+                    focusManager.clearFocus(force = false)
+                    keyboardController?.hide()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    selectedExerciseId = entry.first.id
+                    lastSyncedExerciseId = entry.first.id
+                    latestOnSelectExercise(entry.first.id)
+                }
+            }
+    }
 
     val queueRowState = rememberLazyListState()
     val horizontalReorderState = rememberHorizontalReorderState(queueRowState) { fromKey, toKey ->
@@ -998,20 +1836,470 @@ private fun DayWorkoutPage(
     LaunchedEffect(horizontalReorderState.isDragging) {
         onDraggingQueueChange(horizontalReorderState.isDragging)
     }
+    DisposableEffect(Unit) {
+        onDispose { onDraggingQueueChange(false) }
+    }
     LaunchedEffect(activeIndex) {
         if (!horizontalReorderState.isDragging && activeIndex in queueEntries.indices) {
             queueRowState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
         }
     }
 
-    val allSetsForActive = setsByExerciseId[activeExercise.id].orEmpty()
+    var contextQueueExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
+    val loggedCountsByEx = remember(daySets) { daySets.groupingBy { it.exercise.id }.eachCount() }
+    val completedExerciseCount = remember(queueEntries, loggedCountsByEx) {
+        queueEntries.count { (ex, slot) ->
+            val logged = loggedCountsByEx[ex.id] ?: 0
+            if (slot.targetSets != null) logged >= slot.targetSets else logged > 0
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Pinned Overview chip + horizontal drag-reorderable Exercise Queue Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 38.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(RepsColors.Surface)
+                    .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(8.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        focusManager.clearFocus(force = false)
+                        keyboardController?.hide()
+                        onExitToOverview()
+                    }
+                    .padding(start = 6.dp, end = 9.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                    contentDescription = null,
+                    tint = RepsColors.TextSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Overview",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = RepsColors.TextPrimary,
+                    maxLines = 1,
+                )
+            }
+
+            LazyRow(
+                state = queueRowState,
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalReorderContainer(horizontalReorderState),
+                contentPadding = PaddingValues(end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(queueEntries, key = { it.first.id }) { (exercise, slot) ->
+                    val isSelected = exercise.id == activeExercise.id
+                    val isDraggingThis = horizontalReorderState.draggingKey == exercise.id
+                    val loggedCount = loggedCountsByEx[exercise.id] ?: 0
+                    val targetMet = slot.targetSets != null && loggedCount >= slot.targetSets
+                    val progress = when {
+                        slot.targetSets != null -> " $loggedCount/${slot.targetSets}"
+                        loggedCount > 0 -> " ($loggedCount)"
+                        else -> ""
+                    }
+                    Row(
+                        modifier = Modifier
+                            .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                            .horizontalLongPressDragOrMenu(
+                                state = horizontalReorderState,
+                                key = exercise.id,
+                                onTap = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedExerciseId = exercise.id
+                                    onSelectExercise(exercise.id)
+                                },
+                                onOpenMenu = { contextQueueExercise = exercise },
+                            )
+                            .heightIn(min = 38.dp)
+                            .widthIn(max = 184.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isSelected || isDraggingThis) RepsColors.SurfaceRaised else RepsColors.Surface)
+                            .border(
+                                width = if (isDraggingThis) 1.5.dp else 1.dp,
+                                color = if (isSelected || isDraggingThis) RepsColors.Accent else RepsColors.Border,
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = exercise.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isSelected || isDraggingThis) RepsColors.TextPrimary else RepsColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (progress.isNotEmpty()) {
+                            TabularText(
+                                text = progress,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when {
+                                    targetMet -> RepsColors.Gain
+                                    isSelected -> RepsColors.Accent
+                                    else -> RepsColors.TextMuted
+                                },
+                            )
+                        }
+                        if (targetMet) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = RepsColors.Gain,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+
+        // Side-by-side swipeable exercise workspace with zero-FBO draw-phase 120Hz parallax
+        HorizontalPager(
+            state = exercisePagerState,
+            beyondViewportPageCount = 1,
+            userScrollEnabled = !horizontalReorderState.isDragging && queueEntries.size > 1,
+            key = { idx -> queueEntries.getOrNull(idx)?.first?.id ?: idx },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) { pageIdx ->
+            val entry = queueEntries.getOrNull(pageIdx) ?: return@HorizontalPager
+            val (pageExercise, pageSlot) = entry
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val pageOffset = ((exercisePagerState.currentPage - pageIdx) +
+                            exercisePagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
+                        val absOff = abs(pageOffset)
+                        val scale = 1f - 0.025f * absOff
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = -pageOffset * size.width * 0.045f
+                    },
+            ) {
+                ExerciseSessionWorkspace(
+                    dateKey = dateKey,
+                    isToday = isToday,
+                    isPageVisible = isPageVisible && pageIdx == exercisePagerState.settledPage,
+                    activeExercise = pageExercise,
+                    activeSlot = pageSlot,
+                    queueCount = queueEntries.size,
+                    daySets = daySets,
+                    allSetsForActive = setsByExerciseId[pageExercise.id].orEmpty(),
+                    isLoggingSet = isLoggingSet,
+                    onOpenQueueContext = { contextQueueExercise = pageExercise },
+                    onRemoveExerciseFromQueue = { onRemoveExerciseFromQueue(pageExercise.id) },
+                    onRequestRemoveExerciseWithSets = { count -> onRequestRemoveExerciseWithSets(pageExercise, count) },
+                    onReplaceExerciseRequest = { onReplaceExerciseRequest(pageExercise) },
+                    onOpenQueueManager = onOpenQueueManager,
+                    onOpenExerciseStats = { onOpenExerciseStats(pageExercise.id) },
+                    onOpenEditExercise = { onOpenEditExercise(pageExercise) },
+                    onOpenExerciseNotes = { onOpenExerciseNotes(pageExercise) },
+                    onOpenPlateCalc = onOpenPlateCalc,
+                    onCopyDayWorkout = onCopyDayWorkout,
+                    onOpenFinishSheet = onOpenFinishSheet,
+                    onLogSet = onLogSet,
+                    onEditSet = onEditSet,
+                    onCommentSet = onCommentSet,
+                    onDeleteSet = onDeleteSet,
+                )
+            }
+        }
+
+        // Pinned Prev / Next Exercise Bar with 48.dp buttons + thumb-zone Queue Manager trigger
+        if (queueEntries.size > 1 && !imeVisible) {
+            val prevEntry = queueEntries.getOrNull(activeIndex - 1)?.first
+            val nextEntry = queueEntries.getOrNull(activeIndex + 1)?.first
+            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 58.dp)
+                    .background(RepsColors.Surface)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        prevEntry?.let {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedExerciseId = it.id
+                            onSelectExercise(it.id)
+                        }
+                    },
+                    enabled = prevEntry != null,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (prevEntry != null) RepsColors.BorderStrong else RepsColors.Border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                ) {
+                    if (prevEntry != null) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = null,
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = prevEntry.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    } else {
+                        Text(
+                            text = "Previous",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextMuted.copy(alpha = 0.62f),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 52.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(RepsColors.Canvas)
+                        .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenQueueManager()
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TabularText(
+                        text = "${activeIndex + 1}/${queueEntries.size}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = RepsColors.Accent,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        nextEntry?.let {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedExerciseId = it.id
+                            onSelectExercise(it.id)
+                        }
+                    },
+                    enabled = nextEntry != null,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (nextEntry != null) RepsColors.BorderStrong else RepsColors.Border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                ) {
+                    if (nextEntry != null) {
+                        Text(
+                            text = nextEntry.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "Next",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextMuted.copy(alpha = 0.62f),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    contextQueueExercise?.let { targetEx ->
+        val loggedCount = loggedCountsByEx[targetEx.id] ?: 0
+        ContextActionSheet(
+            title = targetEx.name,
+            subtitle = listOfNotNull(
+                targetEx.category,
+                if (loggedCount > 0) "$loggedCount sets logged" else null,
+            ).joinToString(" · "),
+            onDismiss = { contextQueueExercise = null },
+            actions = buildList {
+                add(
+                    ContextActionItem(
+                        label = "Replace Exercise",
+                        icon = RepsIcons.SwapHoriz,
+                        onClick = { onReplaceExerciseRequest(targetEx) },
+                    ),
+                )
+                add(
+                    ContextActionItem(
+                        label = "Edit Exercise & Cue",
+                        icon = Icons.Rounded.Edit,
+                        onClick = { onOpenEditExercise(targetEx) },
+                    ),
+                )
+                add(
+                    ContextActionItem(
+                        label = "Exercise History & Stats",
+                        icon = RepsIcons.History,
+                        onClick = { onOpenExerciseStats(targetEx.id) },
+                    ),
+                )
+                if (queueEntries.size > 1) {
+                    add(
+                        ContextActionItem(
+                            label = "Reorder / Manage Day",
+                            icon = RepsIcons.DragHandle,
+                            onClick = onOpenQueueManager,
+                        ),
+                    )
+                }
+                add(
+                    ContextActionItem(
+                        label = if (loggedCount == 0) "Remove from Day" else "Remove Exercise & $loggedCount Sets",
+                        icon = Icons.Rounded.Delete,
+                        destructive = true,
+                        onClick = {
+                            if (loggedCount == 0) {
+                                onRemoveExerciseFromQueue(targetEx.id)
+                            } else {
+                                onRequestRemoveExerciseWithSets(targetEx, loggedCount)
+                            }
+                        },
+                    ),
+                )
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ExerciseSessionWorkspace(
+    dateKey: String,
+    isToday: Boolean,
+    isPageVisible: Boolean,
+    activeExercise: ExerciseEntity,
+    activeSlot: QueuedExerciseSlot,
+    queueCount: Int,
+    daySets: List<WorkoutSetWithExercise>,
+    allSetsForActive: List<WorkoutSetEntity>,
+    isLoggingSet: Boolean,
+    onOpenQueueContext: () -> Unit,
+    onRemoveExerciseFromQueue: () -> Unit,
+    onRequestRemoveExerciseWithSets: (Int) -> Unit,
+    onReplaceExerciseRequest: () -> Unit,
+    onOpenQueueManager: () -> Unit,
+    onOpenExerciseStats: () -> Unit,
+    onOpenEditExercise: () -> Unit,
+    onOpenExerciseNotes: () -> Unit,
+    onOpenPlateCalc: (Double, (Double) -> Unit) -> Unit,
+    onCopyDayWorkout: () -> Unit,
+    onOpenFinishSheet: () -> Unit,
+    onLogSet: (
+        exerciseId: Long,
+        weightKg: Double?,
+        reps: Int?,
+        distance: Double?,
+        distanceUnit: String?,
+        durationSec: Int?,
+        comment: String?,
+        onSaved: (isPr: Boolean) -> Unit,
+    ) -> Unit,
+    onEditSet: (WorkoutSetEntity) -> Unit,
+    onCommentSet: (WorkoutSetEntity) -> Unit,
+    onDeleteSet: (WorkoutSetEntity) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    val companionId = LocalGymCompanionId.current
+
+    var companionBurstMood by remember(activeExercise.id, dateKey) { mutableStateOf<CompanionMood?>(null) }
+    var companionBurstNonce by remember(activeExercise.id, dateKey) { mutableIntStateOf(0) }
+    // (baselineLastSetIdBeforeSave, isPr) -> waits for Room Flow to emit the newly inserted row
+    var pendingHighlight by remember(activeExercise.id, dateKey) { mutableStateOf<Pair<Long?, Boolean>?>(null) }
+    var highlightTriggerNonce by remember(activeExercise.id, dateKey) { mutableIntStateOf(0) }
+    var highlightedSetId by remember(activeExercise.id, dateKey) { mutableStateOf<Long?>(null) }
+    var highlightedSetIsPr by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
+    val highlightAlpha = remember(activeExercise.id, dateKey) { Animatable(0f) }
+    val setListState = rememberLazyListState()
+
+    LaunchedEffect(companionBurstNonce) {
+        val burst = companionBurstMood ?: return@LaunchedEffect
+        delay(if (burst == CompanionMood.PR_CELEBRATION) 2400L else 1600L)
+        companionBurstMood = null
+    }
+
     val todaySetsForActive = remember(daySets, activeExercise.id) {
         daySets.filter { it.exercise.id == activeExercise.id }.map { it.set }
     }
+    LaunchedEffect(todaySetsForActive.lastOrNull()?.id, pendingHighlight) {
+        val pending = pendingHighlight ?: return@LaunchedEffect
+        val latestId = todaySetsForActive.lastOrNull()?.id ?: return@LaunchedEffect
+        if (latestId == pending.first) return@LaunchedEffect
+        pendingHighlight = null
+        highlightedSetId = latestId
+        highlightedSetIsPr = pending.second
+        highlightTriggerNonce++
+    }
+    // Separate key so clearing pendingHighlight never cancels the fade or auto-scroll
+    LaunchedEffect(highlightTriggerNonce) {
+        if (highlightTriggerNonce == 0) return@LaunchedEffect
+        val lastIdx = todaySetsForActive.lastIndex
+        if (lastIdx >= 0) {
+            setListState.animateScrollToItem(lastIdx)
+        }
+        highlightAlpha.snapTo(1f)
+        highlightAlpha.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+        )
+        highlightedSetId = null
+    }
+    val targetMet = activeSlot.targetSets != null && todaySetsForActive.size >= activeSlot.targetSets
+    val resolvedCompanionMood = companionBurstMood ?: if (targetMet) CompanionMood.TARGET_DONE else CompanionMood.IDLE
+
     val priorSeedSet = remember(allSetsForActive, dateKey, activeExercise.type) {
         val lastPriorDate = allSetsForActive.lastOrNull { it.date < dateKey }?.date ?: return@remember null
         val priorSessionSets = allSetsForActive.filter { it.date == lastPriorDate }
-        // Prefill from last session's top working set (matching the "Last 20 kg × 9" cue), not a fatigued drop set.
         when (activeExercise.type) {
             ExerciseType.WEIGHT_REPS -> priorSessionSets.maxByOrNull { s ->
                 val w = s.weightKg ?: 0.0
@@ -1027,7 +2315,9 @@ private fun DayWorkoutPage(
     }
     val seedSet = todaySetsForActive.lastOrNull() ?: priorSeedSet
 
-    var hasUserEditedInputs by remember(activeExercise.id, dateKey, activeExercise.type) { mutableStateOf(false) }
+    var hasUserEditedInputs by rememberSaveable(activeExercise.id, dateKey, activeExercise.type) {
+        mutableStateOf(false)
+    }
     var weightText by rememberSaveable(activeExercise.id, dateKey, activeExercise.type) {
         mutableStateOf(
             when (activeExercise.type) {
@@ -1049,7 +2339,6 @@ private fun DayWorkoutPage(
         mutableStateOf(seedSet?.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty())
     }
 
-    // Sync untouched prefill inputs when allSets finishes loading after cold start or when the latest set is edited.
     LaunchedEffect(
         seedSet?.id,
         seedSet?.weightKg,
@@ -1074,7 +2363,6 @@ private fun DayWorkoutPage(
 
     var showHistorySheet by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
     var headerMenuExpanded by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
-    var contextQueueExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
     var contextSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
 
     val secondFieldFocus = remember(activeExercise.id, dateKey, activeExercise.type) { FocusRequester() }
@@ -1121,16 +2409,28 @@ private fun DayWorkoutPage(
         ExerciseType.TIME -> parsedDuration != null
     }
 
+    fun performConfirmHaptic() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        } else {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
     fun submitSet() {
         if (!canSave) return
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        performConfirmHaptic()
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
-        hasUserEditedInputs = false
+        val baselineLastId = todaySetsForActive.lastOrNull()?.id
         val onSaved: (Boolean) -> Unit = { isPr ->
+            hasUserEditedInputs = false
+            pendingHighlight = baselineLastId to isPr
+            companionBurstMood = if (isPr) CompanionMood.PR_CELEBRATION else CompanionMood.LOGGED_SET
+            companionBurstNonce++
             if (isPr) {
                 scope.launch {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    performConfirmHaptic()
                     delay(90L)
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 }
@@ -1182,639 +2482,611 @@ private fun DayWorkoutPage(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp),
     ) {
-        // Exercise Queue Strip: tap to switch, hold + slide horizontally to reorder, hold + lift for quick options
-        LazyRow(
-            state = queueRowState,
+        // Exercise Header Row with prominent template rep range + top-aligned 44dp action targets
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 50.dp)
-                .horizontalReorderContainer(horizontalReorderState),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .heightIn(min = 52.dp)
+                .padding(top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            items(queueEntries, key = { it.first.id }) { (exercise, slot) ->
-                val isSelected = exercise.id == activeExercise.id
-                val isDraggingThis = horizontalReorderState.draggingKey == exercise.id
-                val loggedCount = daySets.count { it.exercise.id == exercise.id }
-                val targetMet = slot.targetSets != null && loggedCount >= slot.targetSets
-                val progress = when {
-                    slot.targetSets != null -> " $loggedCount/${slot.targetSets}"
-                    loggedCount > 0 -> " ($loggedCount)"
-                    else -> ""
-                }
-                Row(
-                    modifier = Modifier
-                        .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
-                        .horizontalLongPressDragOrMenu(
-                            state = horizontalReorderState,
-                            key = exercise.id,
-                            onTap = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectExercise(exercise.id)
-                            },
-                            onOpenMenu = { contextQueueExercise = exercise },
-                        )
-                        .heightIn(min = 38.dp)
-                        .widthIn(max = 184.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSelected || isDraggingThis) RepsColors.SurfaceRaised else RepsColors.Surface)
-                        .border(
-                            width = if (isDraggingThis) 1.5.dp else 1.dp,
-                            color = if (isSelected || isDraggingThis) RepsColors.Accent else RepsColors.Border,
-                            shape = RoundedCornerShape(8.dp),
-                        )
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = exercise.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isSelected || isDraggingThis) RepsColors.TextPrimary else RepsColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (progress.isNotEmpty()) {
-                        TabularText(
-                            text = progress,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = when {
-                                targetMet -> RepsColors.Gain
-                                isSelected -> RepsColors.Accent
-                                else -> RepsColors.TextMuted
-                            },
-                        )
-                    }
-                    if (targetMet) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = RepsColors.Gain,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(horizontal = 12.dp),
-        ) {
-            // Single-line Exercise Header Row with prominent template rep range + 44dp action targets
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
-                        .combinedClickable(
-                            onClick = { onOpenExerciseNotes(activeExercise) },
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                contextQueueExercise = activeExercise
-                            },
-                        )
-                        .padding(end = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
-                ) {
-                    Text(
-                        text = activeExercise.name,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 16.5.sp,
-                            lineHeight = 20.sp,
-                            letterSpacing = (-0.2).sp,
-                        ),
-                        color = RepsColors.TextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .combinedClickable(
+                        onClick = onOpenExerciseNotes,
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onOpenQueueContext()
+                        },
                     )
-                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                    androidx.compose.foundation.layout.FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        val targetLabel = activeSlot.formatTargetScheme(activeExercise.type)
-                        if (targetLabel != null) {
-                            TabularText(
-                                text = targetLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = RepsColors.Accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(RepsColors.AccentSubtle)
-                                    .border(1.dp, RepsColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                    .padding(top = 4.dp, end = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+            ) {
+                Text(
+                    text = activeExercise.name,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 16.5.sp,
+                        lineHeight = 20.sp,
+                        letterSpacing = (-0.2).sp,
+                    ),
+                    color = RepsColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                @OptIn(ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val targetLabel = activeSlot.formatTargetScheme(activeExercise.type)
+                    if (targetLabel != null) {
+                        TabularText(
+                            text = targetLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = RepsColors.Accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(RepsColors.AccentSubtle)
+                                .border(1.dp, RepsColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                    val secondaryBits = listOfNotNull(
+                        if (targetLabel == null || priorTopLabel == null) activeExercise.category else null,
+                        priorTopLabel,
+                    ).joinToString(" · ")
+                    if (secondaryBits.isNotEmpty()) {
+                        TabularText(
+                            text = secondaryBits,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RepsColors.TextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                    if (activeExercise.notes.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(RepsColors.SurfaceRaised)
+                                .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = RepsIcons.Chat,
+                                contentDescription = null,
+                                tint = RepsColors.Accent,
+                                modifier = Modifier.size(11.dp),
                             )
-                        }
-                        val secondaryBits = listOfNotNull(
-                            if (targetLabel == null || priorTopLabel == null) activeExercise.category else null,
-                            priorTopLabel,
-                        ).joinToString(" · ")
-                        if (secondaryBits.isNotEmpty()) {
-                            TabularText(
-                                text = secondaryBits,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = RepsColors.TextMuted,
-                                maxLines = 1,
-                            )
-                        }
-                        if (activeExercise.notes.isNotBlank()) {
                             Text(
                                 text = "Cue",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = RepsColors.TextSecondary,
                                 maxLines = 1,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(RepsColors.SurfaceRaised)
-                                    .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 6.dp, vertical = 1.dp),
                             )
-                        }
-                    }
-                }
-
-                // 44.dp touch action buttons: Replace + History + Overflow Menu
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(0.dp),
-                ) {
-                    IconButton(
-                        onClick = { onReplaceExerciseRequest(activeExercise) },
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = RepsIcons.SwapHoriz,
-                            contentDescription = "Replace exercise",
-                            tint = RepsColors.TextSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = { showHistorySheet = true },
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = RepsIcons.History,
-                            contentDescription = "Exercise history",
-                            tint = RepsColors.TextSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Box {
-                        IconButton(
-                            onClick = { headerMenuExpanded = true },
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Exercise options",
-                                tint = RepsColors.TextSecondary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = headerMenuExpanded,
-                            onDismissRequest = { headerMenuExpanded = false },
-                            containerColor = RepsColors.SurfaceRaised,
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Replace Exercise") },
-                                onClick = {
-                                    headerMenuExpanded = false
-                                    onReplaceExerciseRequest(activeExercise)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (todaySetsForActive.isEmpty()) {
-                                            "Remove from Day"
-                                        } else {
-                                            "Remove Exercise & ${todaySetsForActive.size} Sets"
-                                        },
-                                        color = RepsColors.Alert,
-                                    )
-                                },
-                                onClick = {
-                                    headerMenuExpanded = false
-                                    if (todaySetsForActive.isEmpty()) {
-                                        onRemoveExerciseFromQueue(activeExercise.id)
-                                    } else {
-                                        onRequestRemoveExerciseWithSets(activeExercise, todaySetsForActive.size)
-                                    }
-                                },
-                            )
-                            if (queueEntries.size > 1) {
-                                DropdownMenuItem(
-                                    text = { Text("Reorder / Manage Day") },
-                                    onClick = {
-                                        headerMenuExpanded = false
-                                        onOpenQueueManager()
-                                    },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("Exercise Statistics") },
-                                onClick = {
-                                    headerMenuExpanded = false
-                                    onOpenExerciseStats(activeExercise.id)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Edit Exercise") },
-                                onClick = {
-                                    headerMenuExpanded = false
-                                    onOpenEditExercise(activeExercise)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (activeExercise.notes.isNotBlank()) "Edit Exercise Cue" else "Add Exercise Cue")
-                                },
-                                onClick = {
-                                    headerMenuExpanded = false
-                                    onOpenExerciseNotes(activeExercise)
-                                },
-                            )
-                            if (activeExercise.type == ExerciseType.WEIGHT_REPS) {
-                                DropdownMenuItem(
-                                    text = { Text("Plate Calculator") },
-                                    onClick = {
-                                        headerMenuExpanded = false
-                                        onOpenPlateCalc(parsedWeight ?: seedSet?.weightKg ?: 20.0) { appliedKg ->
-                                            weightText = formatKgCompact(appliedKg)
-                                        }
-                                    },
-                                )
-                            }
-                            if (daySets.isNotEmpty()) {
-                                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-                                DropdownMenuItem(
-                                    text = { Text("Copy Day's Workout") },
-                                    onClick = {
-                                        headerMenuExpanded = false
-                                        onCopyDayWorkout()
-                                    },
-                                )
-                            }
-                            if (!isToday && daySets.isNotEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text("Finish & Sync Workout") },
-                                    onClick = {
-                                        headerMenuExpanded = false
-                                        onOpenFinishSheet()
-                                    },
-                                )
-                            }
                         }
                     }
                 }
             }
 
-            // Pixel-locked Direct Numeric Input Row + Confident Wide Save Button
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                val repRangePlaceholder = activeSlot.formatRepRange().orEmpty()
-                val repsFieldLabel = if (repRangePlaceholder.isNotEmpty()) "Reps ($repRangePlaceholder)" else "Reps"
-                when (activeExercise.type) {
-                    ExerciseType.WEIGHT_REPS -> {
-                        LabeledNumericBox(
-                            label = "Weight (kg)",
-                            value = weightText,
-                            onValueChange = {
-                                hasUserEditedInputs = true
-                                weightText = it
-                            },
-                            isError = weightText.isNotBlank() && parsedWeight == null,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Next,
-                            ),
-                            keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
-                            onEnterPressed = { secondFieldFocus.requestFocus() },
-                            modifier = Modifier.weight(0.39f),
-                        )
-                        LabeledNumericBox(
-                            label = repsFieldLabel,
-                            value = repsText,
-                            onValueChange = {
-                                hasUserEditedInputs = true
-                                repsText = it
-                            },
-                            placeholder = repRangePlaceholder,
-                            isError = repsText.isNotBlank() && parsedReps == null,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
-                                imeAction = ImeAction.Done,
-                            ),
-                            keyboardActions = KeyboardActions(onDone = { submitSet() }),
-                            onEnterPressed = { submitSet() },
-                            focusRequester = secondFieldFocus,
-                            modifier = Modifier.weight(0.28f),
+                IconButton(
+                    onClick = onReplaceExerciseRequest,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = RepsIcons.SwapHoriz,
+                        contentDescription = "Replace exercise",
+                        tint = RepsColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { showHistorySheet = true },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = RepsIcons.History,
+                        contentDescription = "Exercise history",
+                        tint = RepsColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { headerMenuExpanded = true },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Exercise options",
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
-
-                    ExerciseType.BODYWEIGHT_REPS -> {
-                        LabeledNumericBox(
-                            label = repsFieldLabel,
-                            value = repsText,
-                            onValueChange = {
-                                hasUserEditedInputs = true
-                                repsText = it
-                            },
-                            placeholder = repRangePlaceholder,
-                            isError = repsText.isNotBlank() && parsedReps == null,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
-                                imeAction = ImeAction.Next,
-                            ),
-                            keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
-                            onEnterPressed = { secondFieldFocus.requestFocus() },
-                            modifier = Modifier.weight(0.39f),
-                        )
-                        LabeledNumericBox(
-                            label = "Added (kg)",
-                            value = weightText,
-                            onValueChange = {
-                                hasUserEditedInputs = true
-                                weightText = it
-                            },
-                            placeholder = "0",
-                            isError = weightText.isNotBlank() && parsedWeight == null,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Done,
-                            ),
-                            keyboardActions = KeyboardActions(onDone = { submitSet() }),
-                            onEnterPressed = { submitSet() },
-                            focusRequester = secondFieldFocus,
-                            modifier = Modifier.weight(0.28f),
-                        )
-                    }
-
-                    ExerciseType.DISTANCE_TIME -> {
-                        LabeledNumericBox(
-                            label = "Distance ($distanceUnit)",
-                            value = distanceText,
-                            onValueChange = {
-                                hasUserEditedInputs = true
-                                distanceText = it
-                            },
-                            isError = distanceText.isNotBlank() && parsedDistance == null,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Next,
-                            ),
-                            keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
-                            modifier = Modifier.weight(0.32f),
-                        )
-                        OutlinedButton(
+                    DropdownMenu(
+                        expanded = headerMenuExpanded,
+                        onDismissRequest = { headerMenuExpanded = false },
+                        containerColor = RepsColors.SurfaceRaised,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Replace Exercise") },
                             onClick = {
-                                hasUserEditedInputs = true
-                                val currentVal = distanceText.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
-                                val metersFactor = when (distanceUnit.lowercase(Locale.ROOT)) {
-                                    "km" -> 1000.0
-                                    "m" -> 1.0
-                                    "mi" -> 1609.344
-                                    "ft" -> 0.3048
-                                    "yd" -> 0.9144
-                                    else -> 1.0
-                                }
-                                val targetUnit = when (distanceUnit.lowercase(Locale.ROOT)) {
-                                    "km" -> "m"
-                                    "m" -> "mi"
-                                    else -> "km"
-                                }
-                                distanceUnit = targetUnit
-                                if (currentVal != null && currentVal > 0.0) {
-                                    val meters = currentVal * metersFactor
-                                    val converted = when (targetUnit) {
-                                        "m" -> meters
-                                        "mi" -> meters / 1609.344
-                                        else -> meters / 1000.0
-                                    }
-                                    distanceText = formatDistanceCompact(converted)
+                                headerMenuExpanded = false
+                                onReplaceExerciseRequest()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (todaySetsForActive.isEmpty()) {
+                                        "Remove from Day"
+                                    } else {
+                                        "Remove Exercise & ${todaySetsForActive.size} Sets"
+                                    },
+                                    color = RepsColors.Alert,
+                                )
+                            },
+                            onClick = {
+                                headerMenuExpanded = false
+                                if (todaySetsForActive.isEmpty()) {
+                                    onRemoveExerciseFromQueue()
+                                } else {
+                                    onRequestRemoveExerciseWithSets(todaySetsForActive.size)
                                 }
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, RepsColors.BorderStrong),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp)
-                                .height(48.dp),
-                        ) {
-                            Text(distanceUnit, color = RepsColors.TextSecondary, maxLines = 1)
+                        )
+                        if (queueCount > 1) {
+                            DropdownMenuItem(
+                                text = { Text("Reorder / Manage Day") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onOpenQueueManager()
+                                },
+                            )
                         }
-                        LabeledNumericBox(
-                            label = "Time (MM:SS)",
-                            value = timeText,
-                            onValueChange = {
-                                hasUserEditedInputs = true
-                                timeText = it
+                        DropdownMenuItem(
+                            text = { Text("Exercise Statistics") },
+                            onClick = {
+                                headerMenuExpanded = false
+                                onOpenExerciseStats()
                             },
-                            placeholder = "0:38",
-                            isError = timeText.isNotBlank() && parsedDuration == null,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { submitSet() }),
-                            focusRequester = secondFieldFocus,
-                            modifier = Modifier.weight(0.32f),
                         )
-                    }
-
-                    ExerciseType.TIME -> {
-                        LabeledNumericBox(
-                            label = "Time (MM:SS)",
-                            value = timeText,
-                            onValueChange = {
-                                hasUserEditedInputs = true
-                                timeText = it
+                        DropdownMenuItem(
+                            text = { Text("Edit Exercise") },
+                            onClick = {
+                                headerMenuExpanded = false
+                                onOpenEditExercise()
                             },
-                            placeholder = "0:38",
-                            isError = timeText.isNotBlank() && parsedDuration == null,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { submitSet() }),
-                            modifier = Modifier.weight(0.66f),
                         )
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (activeExercise.notes.isNotBlank()) "Edit Exercise Cue" else "Add Exercise Cue")
+                            },
+                            onClick = {
+                                headerMenuExpanded = false
+                                onOpenExerciseNotes()
+                            },
+                        )
+                        if (activeExercise.type == ExerciseType.WEIGHT_REPS) {
+                            DropdownMenuItem(
+                                text = { Text("Plate Calculator") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onOpenPlateCalc(parsedWeight ?: seedSet?.weightKg ?: 20.0) { appliedKg ->
+                                        hasUserEditedInputs = true
+                                        weightText = formatKgCompact(appliedKg)
+                                    }
+                                },
+                            )
+                        }
+                        if (daySets.isNotEmpty()) {
+                            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                            DropdownMenuItem(
+                                text = { Text("Copy Day's Workout") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onCopyDayWorkout()
+                                },
+                            )
+                        }
+                        if (!isToday && daySets.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Finish & Sync Workout") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onOpenFinishSheet()
+                                },
+                            )
+                        }
                     }
                 }
+            }
+        }
 
-                Button(
-                    onClick = { submitSet() },
-                    enabled = canSave,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RepsColors.Accent,
-                        contentColor = RepsColors.OnAccent,
-                        disabledContainerColor = RepsColors.InputSurface,
-                        disabledContentColor = RepsColors.TextMuted,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    modifier = Modifier
-                        .weight(0.33f)
-                        .height(48.dp),
-                ) {
-                    Text(
-                        text = "Save",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+        // Pixel-locked Direct Numeric Input Row + Confident Wide Save Button
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val repRangePlaceholder = activeSlot.formatRepRange().orEmpty()
+            val repsFieldLabel = if (repRangePlaceholder.isNotEmpty()) "Reps ($repRangePlaceholder)" else "Reps"
+            when (activeExercise.type) {
+                ExerciseType.WEIGHT_REPS -> {
+                    LabeledNumericBox(
+                        label = "Weight (kg)",
+                        value = weightText,
+                        onValueChange = {
+                            hasUserEditedInputs = true
+                            weightText = it
+                        },
+                        isError = weightText.isNotBlank() && parsedWeight == null,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
+                        onEnterPressed = { secondFieldFocus.requestFocus() },
+                        modifier = Modifier.weight(0.39f),
+                    )
+                    LabeledNumericBox(
+                        label = repsFieldLabel,
+                        value = repsText,
+                        onValueChange = {
+                            hasUserEditedInputs = true
+                            repsText = it
+                        },
+                        placeholder = repRangePlaceholder,
+                        isError = repsText.isNotBlank() && parsedReps == null,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                        onEnterPressed = { submitSet() },
+                        focusRequester = secondFieldFocus,
+                        modifier = Modifier.weight(0.28f),
+                    )
+                }
+
+                ExerciseType.BODYWEIGHT_REPS -> {
+                    LabeledNumericBox(
+                        label = repsFieldLabel,
+                        value = repsText,
+                        onValueChange = {
+                            hasUserEditedInputs = true
+                            repsText = it
+                        },
+                        placeholder = repRangePlaceholder,
+                        isError = repsText.isNotBlank() && parsedReps == null,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
+                        onEnterPressed = { secondFieldFocus.requestFocus() },
+                        modifier = Modifier.weight(0.39f),
+                    )
+                    LabeledNumericBox(
+                        label = "Added (kg)",
+                        value = weightText,
+                        onValueChange = {
+                            hasUserEditedInputs = true
+                            weightText = it
+                        },
+                        placeholder = "0",
+                        isError = weightText.isNotBlank() && parsedWeight == null,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                        onEnterPressed = { submitSet() },
+                        focusRequester = secondFieldFocus,
+                        modifier = Modifier.weight(0.28f),
+                    )
+                }
+
+                ExerciseType.DISTANCE_TIME -> {
+                    LabeledNumericBox(
+                        label = "Distance ($distanceUnit)",
+                        value = distanceText,
+                        onValueChange = {
+                            hasUserEditedInputs = true
+                            distanceText = it
+                        },
+                        isError = distanceText.isNotBlank() && parsedDistance == null,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { secondFieldFocus.requestFocus() }),
+                        modifier = Modifier.weight(0.32f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            hasUserEditedInputs = true
+                            val currentVal = distanceText.replace(',', '.').trim().toDoubleOrNull()
+                                ?.takeIf { it.isFinite() && it >= 0.0 }
+                            val metersFactor = when (distanceUnit.lowercase(Locale.ROOT)) {
+                                "km" -> 1000.0
+                                "m" -> 1.0
+                                "mi" -> 1609.344
+                                "ft" -> 0.3048
+                                "yd" -> 0.9144
+                                else -> 1.0
+                            }
+                            val targetUnit = when (distanceUnit.lowercase(Locale.ROOT)) {
+                                "km" -> "m"
+                                "m" -> "mi"
+                                else -> "km"
+                            }
+                            distanceUnit = targetUnit
+                            if (currentVal != null && currentVal > 0.0) {
+                                val meters = currentVal * metersFactor
+                                val converted = when (targetUnit) {
+                                    "m" -> meters
+                                    "mi" -> meters / 1609.344
+                                    else -> meters / 1000.0
+                                }
+                                distanceText = formatDistanceCompact(converted)
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp)
+                            .height(48.dp),
+                    ) {
+                        Text(distanceUnit, color = RepsColors.TextSecondary, maxLines = 1)
+                    }
+                    LabeledNumericBox(
+                        label = "Time (MM:SS)",
+                        value = timeText,
+                        onValueChange = {
+                            hasUserEditedInputs = true
+                            timeText = it
+                        },
+                        placeholder = "0:38",
+                        isError = timeText.isNotBlank() && parsedDuration == null,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                        focusRequester = secondFieldFocus,
+                        modifier = Modifier.weight(0.32f),
+                    )
+                }
+
+                ExerciseType.TIME -> {
+                    LabeledNumericBox(
+                        label = "Time (MM:SS)",
+                        value = timeText,
+                        onValueChange = {
+                            hasUserEditedInputs = true
+                            timeText = it
+                        },
+                        placeholder = "0:38",
+                        isError = timeText.isNotBlank() && parsedDuration == null,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitSet() }),
+                        modifier = Modifier.weight(0.66f),
                     )
                 }
             }
 
-            val inputValidationError = when (activeExercise.type) {
-                ExerciseType.WEIGHT_REPS -> when {
-                    weightText.isNotBlank() && parsedWeight == null -> "Enter weight between 0 and 1,000 kg"
-                    repsText.isNotBlank() && parsedReps == null -> "Enter reps between 1 and 500"
-                    else -> null
-                }
-                ExerciseType.BODYWEIGHT_REPS -> when {
-                    repsText.isNotBlank() && parsedReps == null -> "Enter reps between 1 and 500"
-                    weightText.isNotBlank() && parsedWeight == null -> "Enter added weight between 0 and 1,000 kg"
-                    else -> null
-                }
-                ExerciseType.DISTANCE_TIME -> when {
-                    distanceText.isNotBlank() && parsedDistance == null -> "Enter a valid distance"
-                    timeText.isNotBlank() && parsedDuration == null -> "Use MM:SS format (e.g. 14:30)"
-                    else -> null
-                }
-                ExerciseType.TIME -> if (timeText.isNotBlank() && parsedDuration == null) {
-                    "Use MM:SS format (e.g. 1:30)"
-                } else {
-                    null
-                }
-            }
-            if (inputValidationError != null) {
+            Button(
+                onClick = { submitSet() },
+                enabled = canSave,
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RepsColors.Accent,
+                    contentColor = RepsColors.OnAccent,
+                    disabledContainerColor = RepsColors.InputSurface,
+                    disabledContentColor = RepsColors.TextMuted,
+                ),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                modifier = Modifier
+                    .weight(0.33f)
+                    .height(48.dp),
+            ) {
                 Text(
-                    text = inputValidationError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = RepsColors.Alert,
-                    modifier = Modifier.padding(bottom = 6.dp),
+                    text = "Save",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 )
             }
-            HorizontalDivider(
-                color = RepsColors.Border,
-                thickness = 1.dp,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
+        }
 
-            // Pinned Sets card header + smoothly clipped scrolling set rows (keeps set count & volume always visible)
-            if (todaySetsForActive.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+        val inputValidationError = when (activeExercise.type) {
+            ExerciseType.WEIGHT_REPS -> when {
+                weightText.isNotBlank() && parsedWeight == null -> "Enter weight between 0 and 1,000 kg"
+                repsText.isNotBlank() && parsedReps == null -> "Enter reps between 1 and 500"
+                else -> null
+            }
+            ExerciseType.BODYWEIGHT_REPS -> when {
+                repsText.isNotBlank() && parsedReps == null -> "Enter reps between 1 and 500"
+                weightText.isNotBlank() && parsedWeight == null -> "Enter added weight between 0 and 1,000 kg"
+                else -> null
+            }
+            ExerciseType.DISTANCE_TIME -> when {
+                distanceText.isNotBlank() && parsedDistance == null -> "Enter a valid distance"
+                timeText.isNotBlank() && parsedDuration == null -> "Use MM:SS format (e.g. 14:30)"
+                else -> null
+            }
+            ExerciseType.TIME -> if (timeText.isNotBlank() && parsedDuration == null) {
+                "Use MM:SS format (e.g. 1:30)"
+            } else {
+                null
+            }
+        }
+        if (inputValidationError != null) {
+            Text(
+                text = inputValidationError,
+                style = MaterialTheme.typography.bodySmall,
+                color = RepsColors.Alert,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
+        HorizontalDivider(
+            color = RepsColors.Border,
+            thickness = 1.dp,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+
+        // Pinned Sets card header + smoothly clipped scrolling set rows + optional zero-height-shift Gym Companion
+        if (todaySetsForActive.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                FlatCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 ) {
-                    FlatCard(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = "No sets logged yet",
                             style = MaterialTheme.typography.bodyMedium,
                             color = RepsColors.TextMuted,
                         )
+                        if (companionId != GymCompanionId.NONE) {
+                            GymCompanionBadge(
+                                companionId = companionId,
+                                mood = resolvedCompanionMood,
+                                width = 44.dp,
+                                height = 36.dp,
+                                animate = isPageVisible,
+                            )
+                        }
                     }
                 }
-            } else {
-                val targetSets = activeSlot.targetSets
-                val repRange = activeSlot.formatRepRange()
-                val setsHeaderLabel = buildString {
-                    if (targetSets != null) {
-                        append("Sets (${todaySetsForActive.size}/$targetSets)")
-                    } else {
-                        append("Sets (${todaySetsForActive.size})")
-                    }
-                    if (repRange != null && (activeExercise.type == ExerciseType.WEIGHT_REPS || activeExercise.type == ExerciseType.BODYWEIGHT_REPS)) {
-                        append(" · ")
-                        append(repRange)
-                        append(" reps")
-                    }
+            }
+        } else {
+            val targetSets = activeSlot.targetSets
+            val repRange = activeSlot.formatRepRange()
+            val setsHeaderLabel = buildString {
+                if (targetSets != null) {
+                    append("Sets (${todaySetsForActive.size}/$targetSets)")
+                } else {
+                    append("Sets (${todaySetsForActive.size})")
                 }
-                val exTonnage = todaySetsForActive.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
-                val cardShape = RoundedCornerShape(10.dp)
+                if (repRange != null && (activeExercise.type == ExerciseType.WEIGHT_REPS || activeExercise.type == ExerciseType.BODYWEIGHT_REPS)) {
+                    append(" · ")
+                    append(repRange)
+                    append(" reps")
+                }
+            }
+            val exTonnage = todaySetsForActive.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+            val cardShape = RoundedCornerShape(10.dp)
 
-                Box(
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(bottom = 12.dp),
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                        .padding(bottom = 12.dp),
+                        .clip(cardShape)
+                        .background(RepsColors.CardSurface, cardShape)
+                        .border(1.dp, RepsColors.Border, cardShape),
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(cardShape)
-                            .background(RepsColors.Surface, cardShape)
-                            .border(1.dp, RepsColors.Border, cardShape),
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        TabularText(
+                            text = setsHeaderLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextSecondary,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            TabularText(
-                                text = setsHeaderLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RepsColors.TextSecondary,
-                            )
                             if (exTonnage > 0.0) {
                                 TabularText(
                                     text = formatVolumeWithCommas(exTonnage),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = RepsColors.TextMuted,
+                                    color = RepsColors.TextSecondary,
+                                )
+                            }
+                            if (companionId != GymCompanionId.NONE) {
+                                GymCompanionBadge(
+                                    companionId = companionId,
+                                    mood = resolvedCompanionMood,
+                                    width = 42.dp,
+                                    height = 32.dp,
+                                    animate = isPageVisible,
                                 )
                             }
                         }
-                        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false),
-                        ) {
-                            itemsIndexed(todaySetsForActive, key = { _, s -> s.id }) { idx, set ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .animateItem(),
-                                ) {
-                                    LoggedSetRow(
-                                        setNumber = idx + 1,
-                                        set = set,
-                                        exerciseType = activeExercise.type,
-                                        onEdit = { onEditSet(set) },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            contextSet = set
-                                        },
-                                        onComment = { onCommentSet(set) },
-                                        onCopyToInputs = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            copySetIntoInputs(set)
-                                        },
-                                        onDelete = { onDeleteSet(set) },
-                                    )
-                                    if (idx < todaySetsForActive.lastIndex) {
-                                        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    }
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    LazyColumn(
+                        state = setListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                    ) {
+                        itemsIndexed(todaySetsForActive, key = { _, s -> s.id }) { idx, set ->
+                            val isHighlightTarget = set.id == highlightedSetId
+                            val flashTint = if (highlightedSetIsPr) RepsColors.PrAccent else RepsColors.Accent
+                            val maxFlashAlpha = if (highlightedSetIsPr) 0.24f else 0.18f
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .drawBehind {
+                                        if (isHighlightTarget) {
+                                            val a = highlightAlpha.value
+                                            if (a > 0.01f) {
+                                                drawRect(flashTint.copy(alpha = maxFlashAlpha * a))
+                                            }
+                                        }
                                     }
+                                    .animateItem(),
+                            ) {
+                                LoggedSetRow(
+                                    setNumber = idx + 1,
+                                    set = set,
+                                    exerciseType = activeExercise.type,
+                                    onEdit = { onEditSet(set) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextSet = set
+                                    },
+                                    onComment = { onCommentSet(set) },
+                                    onCopyToInputs = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        copySetIntoInputs(set)
+                                    },
+                                    onDelete = { onDeleteSet(set) },
+                                )
+                                if (idx < todaySetsForActive.lastIndex) {
+                                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                                 }
                             }
                         }
@@ -1822,184 +3094,6 @@ private fun DayWorkoutPage(
                 }
             }
         }
-
-        // Pinned Prev / Next Exercise Bar with 48.dp buttons + thumb-zone Queue Manager button
-        if (queueEntries.size > 1 && !imeVisible) {
-            val prevEntry = queueEntries.getOrNull(activeIndex - 1)?.first
-            val nextEntry = queueEntries.getOrNull(activeIndex + 1)?.first
-            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 58.dp)
-                    .background(RepsColors.Surface)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        prevEntry?.let {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectExercise(it.id)
-                        }
-                    },
-                    enabled = prevEntry != null,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (prevEntry != null) RepsColors.BorderStrong else RepsColors.Border),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    if (prevEntry != null) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = null,
-                            tint = RepsColors.TextSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text(
-                            text = prevEntry.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RepsColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    } else {
-                        Text(
-                            text = "Previous",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RepsColors.TextMuted,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                // One-handed thumb-zone trigger for Day Queue Manager (drag-reorder, swap, remove, clear)
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .widthIn(min = 52.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(RepsColors.Canvas)
-                        .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(8.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenQueueManager()
-                        }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    TabularText(
-                        text = "${activeIndex + 1}/${queueEntries.size}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = RepsColors.Accent,
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        nextEntry?.let {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectExercise(it.id)
-                        }
-                    },
-                    enabled = nextEntry != null,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (nextEntry != null) RepsColors.BorderStrong else RepsColors.Border),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    if (nextEntry != null) {
-                        Text(
-                            text = nextEntry.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RepsColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = RepsColors.TextSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    } else {
-                        Text(
-                            text = "Next",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RepsColors.TextMuted,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    contextQueueExercise?.let { targetEx ->
-        val loggedCount = daySets.count { it.exercise.id == targetEx.id }
-        ContextActionSheet(
-            title = targetEx.name,
-            subtitle = listOfNotNull(
-                targetEx.category,
-                if (loggedCount > 0) "$loggedCount sets logged" else null,
-            ).joinToString(" · "),
-            onDismiss = { contextQueueExercise = null },
-            actions = buildList {
-                add(
-                    ContextActionItem(
-                        label = "Replace Exercise",
-                        icon = RepsIcons.SwapHoriz,
-                        onClick = { onReplaceExerciseRequest(targetEx) },
-                    ),
-                )
-                add(
-                    ContextActionItem(
-                        label = "Edit Exercise & Cue",
-                        icon = Icons.Rounded.Edit,
-                        onClick = { onOpenEditExercise(targetEx) },
-                    ),
-                )
-                add(
-                    ContextActionItem(
-                        label = "Exercise History & Stats",
-                        icon = RepsIcons.History,
-                        onClick = { onOpenExerciseStats(targetEx.id) },
-                    ),
-                )
-                if (queueEntries.size > 1) {
-                    add(
-                        ContextActionItem(
-                            label = "Reorder / Manage Day",
-                            icon = RepsIcons.DragHandle,
-                            onClick = { onOpenQueueManager() },
-                        ),
-                    )
-                }
-                add(
-                    ContextActionItem(
-                        label = if (loggedCount == 0) "Remove from Day" else "Remove Exercise & $loggedCount Sets",
-                        icon = Icons.Rounded.Delete,
-                        destructive = true,
-                        onClick = {
-                            if (loggedCount == 0) {
-                                onRemoveExerciseFromQueue(targetEx.id)
-                            } else {
-                                onRequestRemoveExerciseWithSets(targetEx, loggedCount)
-                            }
-                        },
-                    ),
-                )
-            },
-        )
     }
 
     contextSet?.let { set ->
@@ -2047,7 +3141,7 @@ private fun DayWorkoutPage(
             onDismiss = { showHistorySheet = false },
             onEditNotes = {
                 showHistorySheet = false
-                onOpenExerciseNotes(activeExercise)
+                onOpenExerciseNotes()
             },
             onCopySetToInput = { copied ->
                 copySetIntoInputs(copied)
@@ -2055,7 +3149,7 @@ private fun DayWorkoutPage(
             },
             onOpenFullStats = {
                 showHistorySheet = false
-                onOpenExerciseStats(activeExercise.id)
+                onOpenExerciseStats()
             },
         )
     }
@@ -2226,6 +3320,9 @@ private fun LoggedSetRow(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EmptyDayState(
+    isToday: Boolean,
+    isPageVisible: Boolean,
+    guidedSessionsEnabled: Boolean = false,
     templates: List<TemplateWithExercises>,
     onApplyTemplate: (TemplateWithExercises) -> Unit,
     onEditTemplate: (TemplateWithExercises) -> Unit,
@@ -2236,6 +3333,7 @@ private fun EmptyDayState(
 ) {
     val shortDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val haptic = LocalHapticFeedback.current
+    val companionId = LocalGymCompanionId.current
     var contextTemplate by remember { mutableStateOf<TemplateWithExercises?>(null) }
 
     Column(
@@ -2245,6 +3343,126 @@ private fun EmptyDayState(
             .padding(horizontal = 12.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Calm FitNotes-style blank-day hero card: Start Workout (guided side-by-side session) OR ad-hoc Add Exercise
+        FlatCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = if (isToday) "Ready to train" else "No workout logged",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = RepsColors.TextPrimary,
+                    )
+                    Text(
+                        text = when {
+                            templates.isEmpty() -> "Add an exercise to log sets, or build a reusable template."
+                            guidedSessionsEnabled -> "Start a guided session from a template, or add any exercise directly."
+                            else -> "Add any exercise to log sets, or quick-start a routine below."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RepsColors.TextSecondary,
+                    )
+                }
+                if (companionId != GymCompanionId.NONE) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    GymCompanionBadge(
+                        companionId = companionId,
+                        mood = CompanionMood.REST_DAY,
+                        width = 50.dp,
+                        height = 40.dp,
+                        animate = isPageVisible,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (templates.isNotEmpty()) {
+                if (guidedSessionsEnabled) {
+                    Button(
+                        onClick = onOpenTemplates,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RepsColors.Accent,
+                            contentColor = RepsColors.OnAccent,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        Icon(RepsIcons.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Start Workout", fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenAddExercise,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = RepsColors.Accent, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add Exercise", color = RepsColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    Button(
+                        onClick = onOpenAddExercise,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RepsColors.Accent,
+                            contentColor = RepsColors.OnAccent,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add Exercise", fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onOpenAddExercise,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RepsColors.Accent,
+                        contentColor = RepsColors.OnAccent,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Exercise", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenTemplates,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                ) {
+                    Text("Create Template", color = RepsColors.TextPrimary)
+                }
+            }
+        }
+
         if (templates.isNotEmpty()) {
             FlatCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -2258,7 +3476,7 @@ private fun EmptyDayState(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Templates",
+                        text = "Quick Start",
                         style = MaterialTheme.typography.titleMedium,
                         color = RepsColors.TextPrimary,
                     )
@@ -2271,7 +3489,7 @@ private fun EmptyDayState(
                 }
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
 
-                val quickTemplates = templates.take(5)
+                val quickTemplates = templates.take(4)
                 quickTemplates.forEachIndexed { idx, tpl ->
                     val ordered = tpl.orderedItems
                     val lastUsed = tpl.template.lastUsedDate?.let { raw ->
@@ -2314,47 +3532,27 @@ private fun EmptyDayState(
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 42.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(RepsColors.AccentSubtle)
+                                    .border(1.dp, RepsColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                    .clickable { onApplyTemplate(tpl) }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(RepsColors.Canvas)
-                                        .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
-                                        .clickable { onEditTemplate(tpl) }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "Edit",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = RepsColors.TextSecondary,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(RepsColors.Accent)
-                                        .clickable { onApplyTemplate(tpl) }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "Load",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = RepsColors.OnAccent,
-                                    )
-                                }
+                                Text(
+                                    text = if (guidedSessionsEnabled) "Start" else "Load",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = RepsColors.Accent,
+                                )
                             }
                         }
 
                         if (ordered.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                ordered.take(4).forEach { item ->
+                                ordered.take(3).forEach { item ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2376,9 +3574,9 @@ private fun EmptyDayState(
                                         )
                                     }
                                 }
-                                if (ordered.size > 4) {
+                                if (ordered.size > 3) {
                                     Text(
-                                        text = "+${ordered.size - 4} more",
+                                        text = "+${ordered.size - 3} more",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = RepsColors.TextMuted,
                                     )
@@ -2391,7 +3589,7 @@ private fun EmptyDayState(
                     }
                 }
 
-                if (templates.size > 5) {
+                if (templates.size > 4) {
                     HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                     Box(
                         modifier = Modifier
@@ -2408,55 +3606,6 @@ private fun EmptyDayState(
                     }
                 }
             }
-
-            OutlinedButton(
-                onClick = onOpenAddExercise,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, RepsColors.BorderStrong),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = RepsColors.Accent, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Add Single Exercise", color = RepsColors.TextPrimary, fontWeight = FontWeight.Medium)
-            }
-        } else {
-            Spacer(modifier = Modifier.height(60.dp))
-            FlatCard(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(18.dp),
-            ) {
-                Text(
-                    text = "No sets logged",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = RepsColors.TextPrimary,
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                Button(
-                    onClick = onOpenAddExercise,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RepsColors.Accent,
-                        contentColor = RepsColors.OnAccent,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    Text("Add Exercise", fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onOpenTemplates,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    Text("Create Template", color = RepsColors.TextPrimary)
-                }
-            }
         }
     }
 
@@ -2468,7 +3617,7 @@ private fun EmptyDayState(
             onDismiss = { contextTemplate = null },
             actions = listOf(
                 ContextActionItem(
-                    label = "Load Template",
+                    label = "Start Workout",
                     icon = RepsIcons.Layers,
                     onClick = { onApplyTemplate(tpl) },
                 ),

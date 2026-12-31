@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -235,6 +236,7 @@ data class AppUiState(
     val queuedExercisesByDate: Map<String, List<QueuedExerciseSlot>> = emptyMap(),
     val activeExerciseIdByDate: Map<String, Long> = emptyMap(),
     val activeTemplateNameByDate: Map<String, String> = emptyMap(),
+    val sessionModeByDate: Map<String, Boolean> = emptyMap(),
     val hcStatus: HealthConnectStatus? = null,
     val hcWriteStatus: WriteBackPermissionStatus = WriteBackPermissionStatus(false, false),
     val hasUsageAccess: Boolean = false,
@@ -254,6 +256,11 @@ data class AppUiState(
     val pendingBannerMessage: String? = null,
 )
 
+data class IndexedWorkoutSets(
+    val byDate: Map<String, List<WorkoutSetWithExercise>> = emptyMap(),
+    val byExerciseId: Map<Long, List<WorkoutSetEntity>> = emptyMap(),
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = WorkoutRepository(application)
     private val healthConnectReader = HealthConnectReader(application)
@@ -271,6 +278,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val allSets: StateFlow<List<WorkoutSetWithExercise>> = repository.observeAllSetsWithExercise()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val indexedSets: StateFlow<IndexedWorkoutSets?> = allSets
+        .map { sets ->
+            IndexedWorkoutSets(
+                byDate = sets.groupBy { it.set.date },
+                byExerciseId = sets.groupBy { it.exercise.id }.mapValues { (_, items) -> items.map { it.set } },
+            )
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val templates: StateFlow<List<TemplateWithExercises>> = repository.observeTemplates()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -405,6 +422,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistDayQueues()
     }
 
+    fun setSessionModeForDate(date: LocalDate, inSession: Boolean) {
+        val dateKey = date.toString()
+        _uiState.update { state ->
+            state.copy(sessionModeByDate = state.sessionModeByDate + (dateKey to inSession))
+        }
+    }
+
     fun selectExerciseForDate(date: LocalDate, exerciseId: Long) {
         val dateKey = date.toString()
         _uiState.update { state ->
@@ -427,6 +451,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 queuedExercisesByDate = state.queuedExercisesByDate + (dateKey to updated),
                 activeExerciseIdByDate = state.activeExerciseIdByDate + (dateKey to exercise.id),
+                sessionModeByDate = state.sessionModeByDate + (dateKey to true),
             )
         }
         persistDayQueues()
@@ -638,6 +663,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.activeTemplateNameByDate + (dateKey to template.template.name)
                 } else {
                     state.activeTemplateNameByDate
+                },
+                sessionModeByDate = if (state.persistedSyncState?.guidedSessionsEnabled == true) {
+                    state.sessionModeByDate + (dateKey to true)
+                } else {
+                    state.sessionModeByDate
                 },
             )
         }
@@ -1065,6 +1095,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 0L)
+        _uiState.update { state ->
+            state.copy(sessionModeByDate = state.sessionModeByDate + (dateKey to false))
+        }
         postMessage(
             if (hasWebhookConfigured()) "Workout saved · syncing in background" else "Workout saved locally",
         )
@@ -1535,6 +1568,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setThemeMotionLevel(level: String) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setThemeMotionLevel(level)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+        }
+    }
+
+    fun setGymCompanionId(companionId: String) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setGymCompanionId(companionId)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+        }
+    }
+
+    fun setAppearance(
+        paletteId: String = PersistedSyncState.DEFAULT_THEME_PALETTE_ID,
+        motionLevel: String = PersistedSyncState.DEFAULT_THEME_MOTION_LEVEL,
+        companionId: String = PersistedSyncState.DEFAULT_GYM_COMPANION_ID,
+    ) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setAppearance(
+                    paletteId = paletteId,
+                    motionLevel = motionLevel,
+                    companionId = companionId,
+                )
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+        }
+    }
+
+    fun setGuidedSessionsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setGuidedSessionsEnabled(enabled)
+                syncPreferences.load()
+            }
+            _uiState.update { state ->
+                state.copy(
+                    persistedSyncState = loaded,
+                    sessionModeByDate = if (!enabled) emptyMap() else state.sessionModeByDate,
+                )
+            }
+        }
+    }
+
+    fun applyClassicExperience(
+        paletteId: String = PersistedSyncState.DEFAULT_THEME_PALETTE_ID,
+        motionLevel: String = PersistedSyncState.DEFAULT_THEME_MOTION_LEVEL,
+        companionId: String = PersistedSyncState.DEFAULT_GYM_COMPANION_ID,
+        guidedSessions: Boolean = PersistedSyncState.DEFAULT_GUIDED_SESSIONS_ENABLED,
+    ) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setAppearance(
+                    paletteId = paletteId,
+                    motionLevel = motionLevel,
+                    companionId = companionId,
+                    guidedSessionsEnabled = guidedSessions,
+                )
+                syncPreferences.load()
+            }
+            _uiState.update { state ->
+                state.copy(
+                    persistedSyncState = loaded,
+                    sessionModeByDate = if (!guidedSessions) emptyMap() else state.sessionModeByDate,
+                )
+            }
+        }
+    }
+
+    fun recalculateAutoSleep() {
+        if (!_uiState.value.hasUsageAccess) {
+            postMessage("Enable Usage Access first to infer auto-sleep.")
+            return
+        }
+        launchAutoSleepCapture(_uiState.value.today, forceRecalculateAuto = true)
+        postMessage("Re-scanning past 7 nights…")
+    }
+
     fun setWebhookConfig(url: String?, token: String?) {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
@@ -1688,7 +1808,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     BackgroundSyncWorker.enqueueBodySync(getApplication(), writtenDate)
                 }
                 val postSleepSync = withContext(Dispatchers.IO) { syncPreferences.load() }
-                _uiState.update { it.copy(persistedSyncState = postSleepSync) }
+                _uiState.update { state ->
+                    state.copy(
+                        persistedSyncState = postSleepSync,
+                        pendingBannerMessage = if (activeForce) {
+                            if (writtenDates.isEmpty()) {
+                                "Auto-sleep checked — past 7 nights already up to date."
+                            } else {
+                                val word = if (writtenDates.size == 1) "night" else "nights"
+                                "Auto-sleep updated for ${writtenDates.size} $word."
+                            }
+                        } else {
+                            state.pendingBannerMessage
+                        },
+                    )
+                }
                 targetDate = pendingAutoSleepDate
                 forceRecalc = pendingForceRecalcAutoSleep
             }

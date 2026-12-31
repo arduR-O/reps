@@ -1210,8 +1210,39 @@ class WorkoutRepository(
                 }
                 RepsCsvSchemas.KEY_THEME_PALETTE -> {
                     val normalized = value.trim().lowercase(Locale.ROOT)
-                    if (normalized in setOf("carbon", "pitch", "monochrome", "slate")) {
+                    if (normalized in com.cutstepssync.ui.theme.RepsPaletteId.ALL_IDS) {
                         syncPreferences.setThemePaletteId(normalized)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_THEME_MOTION -> {
+                    val normalized = value.trim().lowercase(Locale.ROOT)
+                    if (normalized in setOf("off", "subtle", "vivid")) {
+                        syncPreferences.setThemeMotionLevel(normalized)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_GYM_COMPANION -> {
+                    val normalized = value.trim().lowercase(Locale.ROOT)
+                    if (normalized in com.cutstepssync.ui.theme.GymCompanionId.entries.map { it.id }.toSet()) {
+                        syncPreferences.setGymCompanionId(normalized)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_GUIDED_SESSIONS -> {
+                    val parsedBool = when (value.trim().lowercase(Locale.ROOT)) {
+                        "true", "1", "yes" -> true
+                        "false", "0", "no" -> false
+                        else -> null
+                    }
+                    if (parsedBool != null) {
+                        syncPreferences.setGuidedSessionsEnabled(parsedBool)
                         applied++
                     } else {
                         ignored++

@@ -276,7 +276,7 @@ fun BodySyncScreen(
         modifier = modifier
             .fillMaxSize()
             .clearFocusOnTap()
-            .background(RepsColors.Canvas)
+            .background(RepsColors.ScreenBackground)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -297,7 +297,7 @@ fun BodySyncScreen(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Data and config",
+                    contentDescription = "Settings",
                     tint = RepsColors.TextSecondary,
                     modifier = Modifier.size(20.dp),
                 )
@@ -498,7 +498,11 @@ fun BodySyncScreen(
                 val syncSub = when {
                     anySyncError -> "Sync error"
                     needsHcSetup -> "Setup needed"
-                    !webhookConfigured -> "Local only"
+                    !webhookConfigured -> if (hcStatus?.availability == SdkAvailability.AVAILABLE && hcStatus.allRequiredPermissionsGranted) {
+                        "Health Connect linked"
+                    } else {
+                        "Local only"
+                    }
                     persistedSyncState?.lastSyncSucceeded == true -> "Steps today · Synced"
                     else -> "Steps today"
                 }
@@ -1125,7 +1129,8 @@ fun SyncHubScreen(
     isSyncingSteps: Boolean,
     isSyncingWorkouts: Boolean,
     onBack: () -> Unit,
-    onOpenDataBackup: () -> Unit,
+    onOpenDataBackup: () -> Unit = {},
+    onSetWebhookConfig: ((String?, String?) -> Unit)? = null,
     onGrantStepPermissions: () -> Unit,
     onOpenHealthConnectPlayStore: () -> Unit,
     onSyncStepsNow: () -> Unit = {},
@@ -1137,11 +1142,12 @@ fun SyncHubScreen(
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
     val todayStepLabel = runCatching { LocalDate.parse(todayStepsDate).format(dateFmt) }.getOrDefault(todayStepsDate)
     val yesterdayStepLabel = runCatching { LocalDate.parse(yesterdayStepsDate).format(dateFmt) }.getOrDefault(yesterdayStepsDate)
+    var showWebhookDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(RepsColors.Canvas),
+            .background(RepsColors.ScreenBackground),
     ) {
         Row(
             modifier = Modifier
@@ -1274,9 +1280,11 @@ fun SyncHubScreen(
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                 val writeBackRequested = persistedSyncState?.healthConnectWriteBackEnabled == true
                 val writeBackEffective = writeBackRequested && hcWriteStatus.allGranted
+                val writeBackAvailable = hcStatus?.availability == SdkAvailability.AVAILABLE
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clickable(enabled = writeBackAvailable) { onToggleWriteBack(!writeBackEffective) }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -1311,7 +1319,9 @@ fun SyncHubScreen(
                 }
             }
 
-            val webhookConfigured = persistedSyncState?.webhookUrl?.isNotBlank() == true
+            val webhookUrl = persistedSyncState?.webhookUrl ?: com.cutstepssync.WebhookClient.DEFAULT_ENDPOINT_URL
+            val webhookToken = persistedSyncState?.webhookToken ?: com.cutstepssync.WebhookClient.DEFAULT_TOKEN
+            val webhookConfigured = webhookUrl.isNotBlank()
             FlatCard(contentPadding = PaddingValues(0.dp)) {
                 Row(
                     modifier = Modifier
@@ -1320,12 +1330,26 @@ fun SyncHubScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Webhook Sync", style = MaterialTheme.typography.titleMedium, color = RepsColors.TextPrimary)
-                    Text(
-                        text = if (webhookConfigured) "Every 4 hours" else "Not configured",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RepsColors.TextMuted,
-                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Webhook Sync", style = MaterialTheme.typography.titleMedium, color = RepsColors.TextPrimary)
+                        Text(
+                            text = if (webhookConfigured) "Every 4 hours" else "Off · Local only",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RepsColors.TextMuted,
+                        )
+                    }
+                    if (onSetWebhookConfig != null) {
+                        TextButton(
+                            onClick = { showWebhookDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (webhookConfigured) "Edit" else "Configure",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = RepsColors.Accent,
+                            )
+                        }
+                    }
                 }
                 HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                 Box(
@@ -1335,8 +1359,10 @@ fun SyncHubScreen(
                 ) {
                     val isAnySyncing = isSyncingSteps || isSyncingWorkouts
                     OutlinedButton(
-                        onClick = onSyncAllNow,
-                        enabled = !isAnySyncing,
+                        onClick = {
+                            if (webhookConfigured) onSyncAllNow() else showWebhookDialog = true
+                        },
+                        enabled = !isAnySyncing && (webhookConfigured || onSetWebhookConfig != null),
                         border = androidx.compose.foundation.BorderStroke(1.dp, RepsColors.Accent.copy(alpha = 0.7f)),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
@@ -1346,7 +1372,11 @@ fun SyncHubScreen(
                         if (isAnySyncing) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = RepsColors.Accent)
                         } else {
-                            Text("Sync All Now", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (webhookConfigured) "Sync All Now" else "Configure Webhook",
+                                color = RepsColors.Accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
@@ -1372,34 +1402,26 @@ fun SyncHubScreen(
                     rawResponse = persistedSyncState?.lastBodySyncResponse.orEmpty(),
                 )
             }
-
-            FlatCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenDataBackup),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Data & Settings", style = MaterialTheme.typography.titleMedium, color = RepsColors.TextPrimary)
-                        Text(
-                            text = "CSV backups, FitNotes import & webhook settings",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RepsColors.TextSecondary,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = RepsColors.TextSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (showWebhookDialog && onSetWebhookConfig != null) {
+        val initialUrl = persistedSyncState?.webhookUrl ?: com.cutstepssync.WebhookClient.DEFAULT_ENDPOINT_URL
+        val initialToken = persistedSyncState?.webhookToken ?: com.cutstepssync.WebhookClient.DEFAULT_TOKEN
+        WebhookConfigDialog(
+            initialUrl = initialUrl,
+            initialToken = initialToken,
+            onDismiss = { showWebhookDialog = false },
+            onSave = { url, token ->
+                onSetWebhookConfig(url, token)
+                showWebhookDialog = false
+            },
+            onResetDefault = {
+                onSetWebhookConfig(null, null)
+                showWebhookDialog = false
+            },
+        )
     }
 }
 

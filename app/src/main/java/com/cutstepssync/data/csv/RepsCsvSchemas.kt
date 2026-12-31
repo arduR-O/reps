@@ -101,6 +101,9 @@ object RepsCsvSchemas {
     const val KEY_SLEEP_TARGET_HOURS = "sleep_target_hours"
     const val KEY_SLEEP_OFFSET_MIN = "sleep_fall_asleep_offset_min"
     const val KEY_THEME_PALETTE = "theme_palette"
+    const val KEY_THEME_MOTION = "theme_motion"
+    const val KEY_GYM_COMPANION = "gym_companion"
+    const val KEY_GUIDED_SESSIONS = "guided_sessions_enabled"
     const val KEY_HC_WRITE_BACK = "hc_write_back_enabled"
     const val KEY_WEBHOOK_URL = "webhook_url"
     const val KEY_WEBHOOK_TOKEN = "webhook_token"
@@ -615,7 +618,28 @@ object RepsCsvSchemas {
                 AppConfigCsvEntry(
                     KEY_THEME_PALETTE,
                     state.themePaletteId,
-                    "App color palette (carbon, pitch, monochrome, or slate)",
+                    "App color palette (carbon, pitch, monochrome, sakura, aurora, ascii, synthwave, topo, tokyo_rain, ember, starfield, or paper)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_THEME_MOTION,
+                    state.themeMotionLevel,
+                    "Ambient theme motion level (off, subtle, or vivid)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_GYM_COMPANION,
+                    state.gymCompanionId,
+                    "Optional animated gym companion (none, iron_cat, pixel_shiba, mini_mech, or zen_koi)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_GUIDED_SESSIONS,
+                    state.guidedSessionsEnabled.toString(),
+                    "Opt-in guided side-by-side workout session mode by default (true or false)",
                 ),
             )
             add(

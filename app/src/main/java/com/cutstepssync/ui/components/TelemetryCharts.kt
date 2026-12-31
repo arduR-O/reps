@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -571,6 +575,11 @@ fun CleanLineChart(
             }
         }
 
+        val lineGridBaseColor = RepsColors.BorderStrong
+        val lineGridColor = RepsColors.Border
+        val lineSurfaceColor = RepsColors.Surface
+        val lineScrubColor = RepsColors.TextMuted
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -622,7 +631,7 @@ fun CleanLineChart(
             tickLayouts.forEachIndexed { i, layout ->
                 val y = padTop + plotHeight * (i.toFloat() / gridCount.toFloat())
                 drawLine(
-                    color = if (i == gridCount) RepsColors.BorderStrong else RepsColors.Border,
+                    color = if (i == gridCount) lineGridBaseColor else lineGridColor,
                     start = Offset(gridStartX, y),
                     end = Offset(size.width, y),
                     strokeWidth = 1.dp.toPx(),
@@ -685,7 +694,7 @@ fun CleanLineChart(
             if (coords.size <= 36) {
                 coords.forEach { pt ->
                     drawCircle(
-                        color = RepsColors.Surface,
+                        color = lineSurfaceColor,
                         radius = 3.2.dp.toPx(),
                         center = pt,
                     )
@@ -701,14 +710,14 @@ fun CleanLineChart(
             val activeCoord = coords[activeIdx]
             if (selectedIndex != null) {
                 drawLine(
-                    color = RepsColors.TextMuted,
+                    color = lineScrubColor,
                     start = Offset(activeCoord.x, padTop),
                     end = Offset(activeCoord.x, baselineY),
                     strokeWidth = 1.dp.toPx(),
                 )
             }
             drawCircle(
-                color = RepsColors.Surface,
+                color = lineSurfaceColor,
                 radius = 5.5.dp.toPx(),
                 center = activeCoord,
             )
@@ -994,6 +1003,11 @@ fun WeeklyTrendBarChart(
             }
         }
 
+        val barGridBaseColor = RepsColors.BorderStrong
+        val barGridColor = RepsColors.Border
+        val barAvgColor = RepsColors.TextSecondary
+        val barMarkerColor = RepsColors.TextPrimary
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1055,9 +1069,9 @@ fun WeeklyTrendBarChart(
                 val nearAvg = !isBaseline && avgY != null && abs(y - avgY) < collisionThresholdPx
                 drawLine(
                     color = when {
-                        isBaseline -> RepsColors.BorderStrong
-                        nearAvg -> RepsColors.Border.copy(alpha = 0.55f)
-                        else -> RepsColors.Border
+                        isBaseline -> barGridBaseColor
+                        nearAvg -> barGridColor.copy(alpha = 0.55f)
+                        else -> barGridColor
                     },
                     start = Offset(gridStartX, y),
                     end = Offset(size.width, y),
@@ -1070,7 +1084,7 @@ fun WeeklyTrendBarChart(
 
             if (avgY != null) {
                 drawLine(
-                    color = RepsColors.TextSecondary.copy(alpha = 0.60f),
+                    color = barAvgColor.copy(alpha = 0.60f),
                     start = Offset(gridStartX, avgY),
                     end = Offset(size.width, avgY),
                     strokeWidth = 1.dp.toPx(),
@@ -1100,7 +1114,7 @@ fun WeeklyTrendBarChart(
                     )
                     if (isActive && selectedIndex != null) {
                         drawLine(
-                            color = RepsColors.TextPrimary,
+                            color = barMarkerColor,
                             start = Offset(left, (top - 2.dp.toPx()).coerceAtLeast(padTop)),
                             end = Offset(left + barW, (top - 2.dp.toPx()).coerceAtLeast(padTop)),
                             strokeWidth = 2.dp.toPx(),
@@ -1111,7 +1125,7 @@ fun WeeklyTrendBarChart(
                     // Subtle marker when scrubbing onto a 0-volume rest week/month
                     val cx = left + barW / 2f
                     drawLine(
-                        color = RepsColors.TextPrimary,
+                        color = barMarkerColor,
                         start = Offset(cx, baselineY - 8.dp.toPx()),
                         end = Offset(cx, baselineY),
                         strokeWidth = 2.dp.toPx(),
@@ -1156,7 +1170,7 @@ fun WeeklyTrendBarChart(
             ) {
                 Canvas(modifier = Modifier.width(12.dp).height(2.dp)) {
                     drawLine(
-                        color = RepsColors.TextSecondary.copy(alpha = 0.70f),
+                        color = barAvgColor.copy(alpha = 0.70f),
                         start = Offset(0f, size.height / 2f),
                         end = Offset(size.width, size.height / 2f),
                         strokeWidth = 1.5.dp.toPx(),
@@ -1191,6 +1205,16 @@ fun FullscreenChartDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val view = LocalView.current
+        val isLightTheme = RepsColors.IsLight
+        SideEffect {
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                val controller = WindowCompat.getInsetsController(dialogWindow, view)
+                controller.isAppearanceLightStatusBars = isLightTheme
+                controller.isAppearanceLightNavigationBars = isLightTheme
+            }
+        }
         FullscreenChartContent(
             title = title,
             subtitle = subtitle,
@@ -1437,12 +1461,15 @@ fun ConsistencyGridCanvas(
     val haptic = LocalHapticFeedback.current
     var selectedCellIndex by remember(cells) { mutableStateOf<Int?>(null) }
 
-    val colors = remember {
+    val accent = RepsColors.Accent
+    val accentSubtle = RepsColors.AccentSubtle
+    val emptyTile = RepsColors.SurfaceRaised
+    val colors = remember(accent, accentSubtle, emptyTile) {
         listOf(
-            Color(0xFF181C26),
-            Color(0xFF5E4318),
-            Color(0xFFA8711D),
-            RepsColors.Accent,
+            emptyTile,
+            accentSubtle,
+            accent.copy(alpha = 0.56f),
+            accent,
         )
     }
 
@@ -1541,6 +1568,7 @@ fun ConsistencyGridCanvas(
 
             Spacer(modifier = Modifier.width(4.dp))
 
+            val heatmapSelectedBorderColor = RepsColors.TextPrimary
             Canvas(
                 modifier = Modifier
                     .weight(1f)
@@ -1602,7 +1630,7 @@ fun ConsistencyGridCanvas(
                         )
                         if (selectedCellIndex == idx) {
                             drawRoundRect(
-                                color = RepsColors.TextPrimary,
+                                color = heatmapSelectedBorderColor,
                                 topLeft = Offset(left, top),
                                 size = Size(cellSize, cellSize),
                                 cornerRadius = radius,
@@ -1918,6 +1946,7 @@ fun BarbellPlateVisual(
     breakdown: PlateBreakdown,
     modifier: Modifier = Modifier,
 ) {
+    val plateStrokeColor = RepsColors.BorderStrong
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1960,6 +1989,13 @@ fun BarbellPlateVisual(
                         topLeft = Offset(cursorX, cy - plateHeight / 2f),
                         size = Size(plateWidth, plateHeight),
                         cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = plateStrokeColor.copy(alpha = 0.65f),
+                        topLeft = Offset(cursorX, cy - plateHeight / 2f),
+                        size = Size(plateWidth, plateHeight),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                        style = Stroke(width = 1.dp.toPx()),
                     )
                     cursorX += plateWidth + 3.dp.toPx()
                 }

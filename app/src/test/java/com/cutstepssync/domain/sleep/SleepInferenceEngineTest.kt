@@ -716,4 +716,252 @@ class SleepInferenceEngineTest {
             db.close()
         }
     }
+
+    @Test
+    fun `waking at 07_00 to set alarm 30 minutes later and sleeping until 07_30 infers 07_30 even with steps at 07_35`() {
+        val events = listOf(
+            UsageSignal(ms(prevDate, 23, 30, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // 07:00 alarm -> user unlocks, opens Clock, sets alarm for 07:30, screen off in 25s
+            UsageSignal(ms(wakeDate, 7, 0, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 0, 2), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 0, 4), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 0, 25), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // Sleeps 30 more minutes -> real wake at 07:30
+            UsageSignal(ms(wakeDate, 7, 30, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 30, 2), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 30, 10), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 8, 50, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 8, 50, 2), UsageSignalType.KEYGUARD_HIDDEN),
+        )
+        // Steps at 07:35 (within 45m of 07:00!) must NOT bleed backward into the 07:00 alarm
+        val steps = listOf(
+            StepPulse(ms(wakeDate, 7, 35, 0), ms(wakeDate, 7, 37, 0), 25L),
+        )
+
+        val inferred = SleepInferenceEngine.infer(
+            wakeDate = wakeDate,
+            events = events,
+            stepPulses = steps,
+            zoneId = zone,
+            fallAsleepOffsetMinutes = 10,
+        )
+
+        assertNotNull(inferred)
+        assertEquals(LocalTime.of(23, 40), inferred!!.bedTime)
+        assertEquals(LocalTime.of(7, 30), inferred.wakeTime)
+        assertEquals(7.8, inferred.hours, 0.05)
+    }
+
+    @Test
+    fun `repeating alarm snooze loop at 07_00 07_09 07_18 merges until real wake at 07_27`() {
+        val events = listOf(
+            UsageSignal(ms(prevDate, 23, 30, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // Unattended / snoozed alarm rings at 07:00, 07:09, 07:18
+            UsageSignal(ms(wakeDate, 7, 0, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 0, 1), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oplus.alarmclock"),
+            UsageSignal(ms(wakeDate, 7, 1, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 9, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 9, 1), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oplus.alarmclock"),
+            UsageSignal(ms(wakeDate, 7, 10, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 18, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 18, 1), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oplus.alarmclock"),
+            UsageSignal(ms(wakeDate, 7, 19, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // Real wake at 07:27 with unlock + messaging app
+            UsageSignal(ms(wakeDate, 7, 27, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 27, 2), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 27, 5), UsageSignalType.OTHER_FOREGROUND, "com.whatsapp"),
+            UsageSignal(ms(wakeDate, 7, 45, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 8, 5, 0), UsageSignalType.SCREEN_INTERACTIVE),
+        )
+
+        val inferred = SleepInferenceEngine.infer(
+            wakeDate = wakeDate,
+            events = events,
+            stepPulses = emptyList(),
+            zoneId = zone,
+            fallAsleepOffsetMinutes = 10,
+        )
+
+        assertNotNull(inferred)
+        assertEquals(LocalTime.of(23, 40), inferred!!.bedTime)
+        assertEquals(LocalTime.of(7, 27), inferred.wakeTime)
+        assertEquals(7.8, inferred.hours, 0.05)
+    }
+
+    @Test
+    fun `OEM lockscreen-only repeating alarm without clock ACTIVITY_RESUMED merges until real unlock`() {
+        val events = listOf(
+            UsageSignal(ms(prevDate, 23, 30, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // Lockscreen alarm rings 1 min at 06:45, 06:55, 07:05 without emitting clock package or unlock
+            UsageSignal(ms(wakeDate, 6, 45, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 6, 46, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 6, 55, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 6, 56, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 5, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 6, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // Real wake at 07:15 with unlock
+            UsageSignal(ms(wakeDate, 7, 15, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 15, 2), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 15, 5), UsageSignalType.OTHER_FOREGROUND, "com.instagram.android"),
+        )
+
+        val inferred = SleepInferenceEngine.infer(
+            wakeDate = wakeDate,
+            events = events,
+            stepPulses = emptyList(),
+            zoneId = zone,
+            fallAsleepOffsetMinutes = 10,
+        )
+
+        assertNotNull(inferred)
+        assertEquals(LocalTime.of(23, 40), inferred!!.bedTime)
+        assertEquals(LocalTime.of(7, 15), inferred.wakeTime)
+        assertEquals(7.6, inferred.hours, 0.05)
+    }
+
+    @Test
+    fun `glancing at another app while resetting alarm 30m later still merges back to sleep`() {
+        val events = listOf(
+            UsageSignal(ms(prevDate, 23, 30, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // 07:00 wake -> quick unlock + message peek + open Clock to push alarm to 07:35 (all in 45s)
+            UsageSignal(ms(wakeDate, 7, 0, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 0, 2), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 0, 5), UsageSignalType.OTHER_FOREGROUND, "com.whatsapp"),
+            UsageSignal(ms(wakeDate, 7, 0, 20), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 0, 45), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // Sleeps 34 min -> rescheduled alarm fires at 07:35
+            UsageSignal(ms(wakeDate, 7, 35, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 35, 1), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 35, 2), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 35, 5), UsageSignalType.OTHER_FOREGROUND, "com.whatsapp"),
+        )
+
+        val inferred = SleepInferenceEngine.infer(
+            wakeDate = wakeDate,
+            events = events,
+            stepPulses = emptyList(),
+            zoneId = zone,
+            fallAsleepOffsetMinutes = 10,
+        )
+
+        assertNotNull(inferred)
+        assertEquals(LocalTime.of(23, 40), inferred!!.bedTime)
+        assertEquals(LocalTime.of(7, 35), inferred.wakeTime)
+        assertEquals(7.9, inferred.hours, 0.05)
+    }
+
+    @Test
+    fun `dismissing 07_00 alarm and leaving phone on nightstand during a 25m shower reports 07_00 wake`() {
+        val events = listOf(
+            UsageSignal(ms(prevDate, 23, 30, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // 07:00 alarm rings -> user dismisses cleanly and puts phone down for a 25m shower
+            UsageSignal(ms(wakeDate, 7, 0, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 0, 2), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 0, 20), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // Phone unlocked after shower at 07:25 (no second alarm!)
+            UsageSignal(ms(wakeDate, 7, 25, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 25, 2), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 25, 5), UsageSignalType.OTHER_FOREGROUND, "com.whatsapp"),
+        )
+
+        val inferred = SleepInferenceEngine.infer(
+            wakeDate = wakeDate,
+            events = events,
+            stepPulses = emptyList(),
+            zoneId = zone,
+            fallAsleepOffsetMinutes = 10,
+        )
+
+        assertNotNull(inferred)
+        assertEquals(LocalTime.of(23, 40), inferred!!.bedTime)
+        assertEquals(LocalTime.of(7, 0), inferred.wakeTime)
+        assertEquals(7.3, inferred.hours, 0.05)
+    }
+
+    @Test
+    fun `missing Health Connect step permission (null stepPulses) still merges alarm-to-alarm reschedule without blind no-step merge`() {
+        val events = listOf(
+            UsageSignal(ms(prevDate, 23, 30, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 0, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 0, 3), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 0, 20), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 30, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 30, 2), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 30, 15), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // 10m gap after final alarm without another alarm and with null step data must stay at 07:30
+            UsageSignal(ms(wakeDate, 7, 40, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 40, 2), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 40, 5), UsageSignalType.OTHER_FOREGROUND, "com.whatsapp"),
+        )
+
+        val inferred = SleepInferenceEngine.infer(
+            wakeDate = wakeDate,
+            events = events,
+            stepPulses = null,
+            zoneId = zone,
+            fallAsleepOffsetMinutes = 10,
+        )
+
+        assertNotNull(inferred)
+        assertEquals(LocalTime.of(23, 40), inferred!!.bedTime)
+        assertEquals(LocalTime.of(7, 30), inferred.wakeTime)
+        assertEquals(7.8, inferred.hours, 0.05)
+    }
+
+    @Test
+    fun `lockscreen snooze without clock foreground followed 30m later by second alarm merges to 07_30`() {
+        val events = listOf(
+            UsageSignal(ms(prevDate, 23, 30, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // 07:00 lockscreen snooze (hardware button / lockscreen tap: no CLOCK foreground, no other app)
+            UsageSignal(ms(wakeDate, 7, 0, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 0, 35), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // 07:30 follow-up alarm rings with Clock foreground -> real wake
+            UsageSignal(ms(wakeDate, 7, 30, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 30, 1), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 30, 4), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 30, 10), UsageSignalType.OTHER_FOREGROUND, "com.whatsapp"),
+        )
+
+        val inferred = SleepInferenceEngine.infer(
+            wakeDate = wakeDate,
+            events = events,
+            stepPulses = emptyList(),
+            zoneId = zone,
+            fallAsleepOffsetMinutes = 10,
+        )
+
+        assertNotNull(inferred)
+        assertEquals(LocalTime.of(23, 40), inferred!!.bedTime)
+        assertEquals(LocalTime.of(7, 30), inferred.wakeTime)
+        assertEquals(7.8, inferred.hours, 0.05)
+    }
+
+    @Test
+    fun `unattended 8-minute ringing alarm timeout followed 15m later by next alarm merges to final wake`() {
+        val events = listOf(
+            UsageSignal(ms(prevDate, 23, 30, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // 07:00 alarm rings unattended for 8 min before auto-silencing (no unlock, no other app)
+            UsageSignal(ms(wakeDate, 7, 0, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 0, 1), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 8, 0), UsageSignalType.SCREEN_NON_INTERACTIVE),
+            // 07:23 next alarm fires -> user wakes up
+            UsageSignal(ms(wakeDate, 7, 23, 0), UsageSignalType.SCREEN_INTERACTIVE),
+            UsageSignal(ms(wakeDate, 7, 23, 1), UsageSignalType.CLOCK_OR_ALARM_FOREGROUND, "com.oneplus.deskclock"),
+            UsageSignal(ms(wakeDate, 7, 23, 3), UsageSignalType.KEYGUARD_HIDDEN),
+            UsageSignal(ms(wakeDate, 7, 23, 8), UsageSignalType.OTHER_FOREGROUND, "com.instagram.android"),
+        )
+
+        val inferred = SleepInferenceEngine.infer(
+            wakeDate = wakeDate,
+            events = events,
+            stepPulses = emptyList(),
+            zoneId = zone,
+            fallAsleepOffsetMinutes = 10,
+        )
+
+        assertNotNull(inferred)
+        assertEquals(LocalTime.of(23, 40), inferred!!.bedTime)
+        assertEquals(LocalTime.of(7, 23), inferred.wakeTime)
+        assertEquals(7.7, inferred.hours, 0.05)
+    }
 }

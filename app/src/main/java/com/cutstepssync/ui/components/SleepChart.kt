@@ -101,14 +101,16 @@ fun SleepDurationBarChart(
         return
     }
 
-    val minObserved = entries.minOf { it.hours }
-    val maxObserved = entries.maxOf { it.hours }
-    val minHours = kotlin.math.floor((minOf(minObserved, targetHours) - 1.0)).coerceIn(0.0, 4.0)
-    val maxHours = maxOf(
-        minHours + 4.0,
-        ceil((maxOf(maxObserved, targetHours) + 0.5) / 1.0) * 1.0,
-    ).coerceAtLeast(9.0)
-    val hourSpan = (maxHours - minHours).coerceAtLeast(1.0)
+    val (minHours, maxHours, hourSpan) = remember(entries, targetHours) {
+        val minObs = entries.minOf { it.hours }
+        val maxObs = entries.maxOf { it.hours }
+        val lo = kotlin.math.floor((minOf(minObs, targetHours) - 1.0)).coerceIn(0.0, 4.0)
+        val hi = maxOf(
+            lo + 4.0,
+            ceil((maxOf(maxObs, targetHours) + 0.5) / 1.0) * 1.0,
+        ).coerceAtLeast(9.0)
+        Triple(lo, hi, (hi - lo).coerceAtLeast(1.0))
+    }
     val majorHourTicks = remember(minHours, maxHours) {
         val step = if (hourSpan <= 6.0) 1.0 else 2.0
         buildList {
@@ -128,7 +130,10 @@ fun SleepDurationBarChart(
         fontFeatureSettings = "tnum",
         color = RepsColors.TextMuted,
     )
-    val targetAxisStyle = mutedAxisStyle.copy(color = RepsColors.Accent)
+    val targetAxisStyle = mutedAxisStyle.copy(
+        fontWeight = FontWeight.SemiBold,
+        color = RepsColors.Accent,
+    )
 
     val majorTickLayouts = remember(majorHourTicks, mutedAxisStyle, density) {
         majorHourTicks.map { hrs ->
@@ -136,7 +141,7 @@ fun SleepDurationBarChart(
         }
     }
     val targetTickLayout = remember(targetHours, targetAxisStyle, density) {
-        textMeasurer.measure(String.format(Locale.US, "%.1f", targetHours), targetAxisStyle, maxLines = 1)
+        textMeasurer.measure(String.format(Locale.US, "%.1fh", targetHours), targetAxisStyle, maxLines = 1)
     }
 
     val startXLabel = entries.first().dateLabel
@@ -163,12 +168,18 @@ fun SleepDurationBarChart(
         }
     }
 
+    val targetDashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f) }
+    }
+    val activeBarStroke = remember(density) { with(density) { Stroke(width = 1.25.dp.toPx()) } }
+    val pillBorderStroke = remember(density) { with(density) { Stroke(width = 0.85.dp.toPx()) } }
     val yAxisGapPx = with(density) { 6.dp.toPx() }
     val padHorizontalPx = with(density) { 4.dp.toPx() }
-    val maxTickWidthPx = maxOf(
-        majorTickLayouts.maxOfOrNull { it.second.size.width } ?: 0,
-        targetTickLayout.size.width,
-    )
+    val targetPillPadHPx = with(density) { 5.dp.toPx() }
+    val targetPillPadVPx = with(density) { 2.dp.toPx() }
+    val targetPillWidthPx = targetTickLayout.size.width + targetPillPadHPx * 2f
+    val rightTargetGutterPx = targetPillWidthPx + with(density) { 8.dp.toPx() }
+    val maxTickWidthPx = majorTickLayouts.maxOfOrNull { it.second.size.width } ?: 14
     val maxTickHeightPx = maxOf(
         majorTickLayouts.maxOfOrNull { it.second.size.height } ?: 12,
         targetTickLayout.size.height,
@@ -221,7 +232,7 @@ fun SleepDurationBarChart(
                     if (onEditEntry != null) {
                         IconButton(
                             onClick = { onEditEntry(active) },
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
@@ -267,7 +278,7 @@ fun SleepDurationBarChart(
                 if (onEditEntry != null) {
                     IconButton(
                         onClick = { onEditEntry(active) },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
@@ -280,24 +291,33 @@ fun SleepDurationBarChart(
             }
         }
 
+        val gridBaseColor = RepsColors.BorderStrong
+        val gridLineColor = RepsColors.Border
+        val gainColor = RepsColors.Gain
+        val nearTargetColor = RepsColors.ChartBlue
+        val alertBarColor = RepsColors.Alert.copy(alpha = 0.80f)
+        val activeOutlineColor = RepsColors.TextPrimary
+        val accentColor = RepsColors.Accent
+        val surfaceColor = RepsColors.Surface
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(chartHeight + xAxisAreaDp)
-                .pointerInput(entries, yAxisAreaPx, padHorizontalPx) {
+                .pointerInput(entries, yAxisAreaPx, padHorizontalPx, rightTargetGutterPx) {
                     detectTapGestures { offset ->
                         val plotLeft = yAxisAreaPx + padHorizontalPx
-                        val plotRight = (size.width - padHorizontalPx).coerceAtLeast(plotLeft + 1f)
+                        val plotRight = (size.width - rightTargetGutterPx).coerceAtLeast(plotLeft + 1f)
                         val idx = barIndexInRange(offset.x, plotLeft, plotRight, entries.size)
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         selectedIndex = if (idx == selectedIndex) null else idx
                     }
                 }
-                .pointerInput(entries, yAxisAreaPx, padHorizontalPx) {
+                .pointerInput(entries, yAxisAreaPx, padHorizontalPx, rightTargetGutterPx) {
                     detectHorizontalDragGestures(
                         onDragStart = { start ->
                             val plotLeft = yAxisAreaPx + padHorizontalPx
-                            val plotRight = (size.width - padHorizontalPx).coerceAtLeast(plotLeft + 1f)
+                            val plotRight = (size.width - rightTargetGutterPx).coerceAtLeast(plotLeft + 1f)
                             val idx = barIndexInRange(start.x, plotLeft, plotRight, entries.size)
                             if (idx != selectedIndex) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -307,7 +327,7 @@ fun SleepDurationBarChart(
                         onHorizontalDrag = { change, _ ->
                             change.consume()
                             val plotLeft = yAxisAreaPx + padHorizontalPx
-                            val plotRight = (size.width - padHorizontalPx).coerceAtLeast(plotLeft + 1f)
+                            val plotRight = (size.width - rightTargetGutterPx).coerceAtLeast(plotLeft + 1f)
                             val idx = barIndexInRange(change.position.x, plotLeft, plotRight, entries.size)
                             if (idx != selectedIndex) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -317,22 +337,20 @@ fun SleepDurationBarChart(
                     )
                 },
         ) {
-            val padTop = maxOf(8.dp.toPx(), maxTickHeightPx / 2f + 2.dp.toPx())
-            val indicatorGap = 5.dp.toPx()
+            val padTop = maxOf(10.dp.toPx(), maxTickHeightPx / 2f + 2.dp.toPx())
             val xAxisTopGap = 11.dp.toPx()
             val baselineY = (size.height - xLabelHeightPx - xAxisTopGap - 2.dp.toPx()).coerceAtLeast(padTop + 1f)
             val plotH = (baselineY - padTop).coerceAtLeast(1f)
 
             val gridStartX = yAxisAreaPx
             val plotLeft = gridStartX + padHorizontalPx
-            val plotRight = (size.width - padHorizontalPx).coerceAtLeast(plotLeft + 1f)
+            val plotRight = (size.width - rightTargetGutterPx).coerceAtLeast(plotLeft + 1f)
             val plotW = (plotRight - plotLeft).coerceAtLeast(1f)
 
             fun yFor(hours: Double): Float =
                 padTop + plotH * (1f - ((hours - minHours) / hourSpan).toFloat().coerceIn(0f, 1f))
 
             val targetY = yFor(targetHours)
-            val minLabelSep = maxTickHeightPx + 4.dp.toPx()
 
             fun drawYTick(layout: androidx.compose.ui.text.TextLayoutResult, y: Float) {
                 val x = (gridStartX - yAxisGapPx - layout.size.width).coerceAtLeast(0f)
@@ -343,30 +361,14 @@ fun SleepDurationBarChart(
             majorTickLayouts.forEach { (hrs, layout) ->
                 val y = yFor(hrs)
                 val isBase = abs(hrs - minHours) <= 0.001
-                val nearTarget = !isBase && abs(y - targetY) < minLabelSep
                 drawLine(
-                    color = when {
-                        isBase -> RepsColors.BorderStrong
-                        nearTarget -> RepsColors.Border.copy(alpha = 0.35f)
-                        else -> RepsColors.Border
-                    },
+                    color = if (isBase) gridBaseColor else gridLineColor,
                     start = Offset(gridStartX, y),
                     end = Offset(size.width, y),
                     strokeWidth = 1.dp.toPx(),
                 )
-                if (!nearTarget) {
-                    drawYTick(layout, y)
-                }
+                drawYTick(layout, y)
             }
-
-            drawLine(
-                color = RepsColors.Accent.copy(alpha = 0.80f),
-                start = Offset(gridStartX, targetY),
-                end = Offset(size.width, targetY),
-                strokeWidth = 1.25.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f),
-            )
-            drawYTick(targetTickLayout, targetY)
 
             val slotW = plotW / entries.size
             val barW = computeAdaptiveBarWidthPx(slotW, 24.dp.toPx(), fillRatio = 0.68f)
@@ -382,14 +384,11 @@ fun SleepDurationBarChart(
                 val isSelected = selectedIndex == idx
                 val isActive = activeBarIdx == idx
                 val baseColor = when {
-                    entry.hours >= targetHours -> RepsColors.Gain
-                    entry.hours >= targetHours - 0.5 -> RepsColors.ChartBlue
-                    else -> RepsColors.Alert.copy(alpha = 0.78f)
+                    entry.hours >= targetHours -> gainColor
+                    entry.hours >= targetHours - 0.5 -> nearTargetColor
+                    else -> alertBarColor
                 }
-                val barColor = when {
-                    isSelected -> RepsColors.Accent
-                    else -> baseColor.copy(alpha = if (isActive) 0.95f else 0.72f)
-                }
+                val barColor = baseColor.copy(alpha = if (isActive) 0.98f else 0.64f)
                 drawRoundRect(
                     color = barColor,
                     topLeft = Offset(left, top),
@@ -398,14 +397,44 @@ fun SleepDurationBarChart(
                 )
                 if (isActive) {
                     drawRoundRect(
-                        color = if (isSelected) RepsColors.TextPrimary else RepsColors.Accent.copy(alpha = 0.90f),
+                        color = activeOutlineColor.copy(alpha = if (isSelected) 0.94f else 0.78f),
                         topLeft = Offset(left, top),
                         size = Size(barW, barH),
                         cornerRadius = corner,
-                        style = Stroke(width = 1.25.dp.toPx()),
+                        style = activeBarStroke,
                     )
                 }
             }
+
+            // Target dashed reference line + clean right-gutter pill (never overlaps bars OR Y-axis ticks)
+            val pillW = targetPillWidthPx
+            val pillH = targetTickLayout.size.height + targetPillPadVPx * 2f
+            val pillLeft = (size.width - pillW - 2.dp.toPx()).coerceAtLeast(plotRight + 3.dp.toPx())
+            val pillTop = (targetY - pillH / 2f).coerceIn(0f, (baselineY - pillH).coerceAtLeast(0f))
+            drawLine(
+                color = accentColor.copy(alpha = 0.82f),
+                start = Offset(gridStartX, targetY),
+                end = Offset((pillLeft - 3.dp.toPx()).coerceAtLeast(gridStartX), targetY),
+                strokeWidth = 1.25.dp.toPx(),
+                pathEffect = targetDashEffect,
+            )
+            drawRoundRect(
+                color = surfaceColor.copy(alpha = 0.94f),
+                topLeft = Offset(pillLeft, pillTop),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+            )
+            drawRoundRect(
+                color = accentColor.copy(alpha = 0.55f),
+                topLeft = Offset(pillLeft, pillTop),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                style = pillBorderStroke,
+            )
+            drawText(
+                targetTickLayout,
+                topLeft = Offset(pillLeft + targetPillPadHPx, pillTop + targetPillPadVPx),
+            )
 
             val xLabelY = baselineY + xAxisTopGap
             if (entries.size == 1) {

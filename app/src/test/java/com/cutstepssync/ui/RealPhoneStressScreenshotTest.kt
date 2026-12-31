@@ -44,10 +44,10 @@ import com.cutstepssync.data.sync.WriteBackPermissionStatus
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
 import com.cutstepssync.ui.screens.BodySyncScreen
 import com.cutstepssync.ui.screens.CalendarScreen
-import com.cutstepssync.ui.screens.DataBackupScreen
 import com.cutstepssync.ui.screens.ExerciseHistorySheetContent
 import com.cutstepssync.ui.screens.ExerciseStatsScreen
 import com.cutstepssync.ui.screens.LogScreen
+import com.cutstepssync.ui.screens.SettingsScreen
 import com.cutstepssync.ui.screens.SleepTrackerScreen
 import com.cutstepssync.ui.screens.StatsOverviewScreen
 import com.cutstepssync.ui.screens.StatsTabSegment
@@ -266,6 +266,7 @@ class RealPhoneStressScreenshotTest {
                     templates = emptyList(),
                     queuedByDate = queue,
                     activeExerciseIdByDate = mapOf(yesterday.toString() to 1L),
+                    sessionModeByDate = mapOf(yesterday.toString() to true),
                     hcWriteBackEnabled = true,
                     hasWriteExercisePermission = true,
                     isSyncingWorkouts = false,
@@ -492,33 +493,16 @@ class RealPhoneStressScreenshotTest {
     fun stress10_dataSettings_125x() {
         composeRule.setContent {
             ScaledBox(fontScale = 1.25f) {
-                DataBackupScreen(
+                SettingsScreen(
                     persistedSyncState = syncState,
-                    isImporting = false,
-                    csvImportSummary = null,
-                    sqliteImportSummary = null,
-                    universalImportSummary = null,
+                    hasUsageAccess = true,
                     onBack = {},
-                    onDismissCsvImportSummary = {},
-                    onDismissSqliteImportSummary = {},
-                    onDismissUniversalImportSummary = {},
-                    onImportSmartCsv = {},
-                    onExportAllCsvZip = {},
-                    onImportAllCsvZip = {},
-                    onImportWorkoutsCsv = {},
-                    onExportWorkoutsCsv = {},
-                    onImportTemplatesCsv = {},
-                    onExportTemplatesCsv = {},
-                    onImportExercisesCsv = {},
-                    onExportExercisesCsv = {},
-                    onImportBodyCsv = {},
-                    onExportBodyCsv = {},
-                    onImportConfigCsv = {},
-                    onExportConfigCsv = {},
-                    onImportFitNotesSqlite = {},
-                    onExportRawDb = {},
+                    onOpenThemeStudio = {},
+                    onOpenSyncHub = {},
+                    onOpenBackupData = {},
                     onSetBarbellWeightKg = {},
                     onSetSleepTargetHours = {},
+                    onRecalculateAutoSleep = {},
                     onSetWebhookConfig = { _, _ -> },
                 )
             }

@@ -6,7 +6,7 @@ Offline-first Android strength, body, and sleep tracker written in Kotlin + Jetp
 
 ## Download
 
-Prebuilt APKs (~4.3 MB, Android 9+ / API 28+, no baked-in webhook credentials) are published on the [**Releases**](https://github.com/arduR-O/reps/releases/latest) page.
+Prebuilt APKs (~4.7 MB, Android 9+ / API 28+, no baked-in webhook credentials) are published on the [**Releases**](https://github.com/arduR-O/reps/releases/latest) page.
 
 ## Screenshots
 
@@ -18,22 +18,31 @@ Prebuilt APKs (~4.3 MB, Android 9+ / API 28+, no baked-in webhook credentials) a
   <img src="docs/screenshots/sleep.png" alt="Sleep tracker screen" width="18.5%" />
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/themes.png" alt="Themes and Companions Studio" width="18.5%" />
+  <img src="docs/screenshots/sakura.png" alt="Kyoto Sakura theme with Iron Cat" width="18.5%" />
+  <img src="docs/screenshots/synthwave.png" alt="Synthwave theme" width="18.5%" />
+  <img src="docs/screenshots/paper.png" alt="Daylight Paper light theme" width="18.5%" />
+  <img src="docs/screenshots/settings.png" alt="Settings control room" width="18.5%" />
+</p>
+
 ## What it does
 
-- **Fast gym-floor logging (`Log`)** — Direct numeric Weight (kg) and Reps (or Distance + Time) entry, day templates with min–max rep ranges (`3 × 8–12`), append-or-replace template loading, in-place exercise swap/remove with undo, plate calculator, collapsed-by-default set notes, and Epley Est. 1RM / Max Weight / Rep PR detection. No rest timers, no swipe-to-delete, no stepper clutter.
+- **Dual-mode gym-floor logging (`Log`)** — Defaults to the classic FitNotes vertical day overview (blank day with Quick Start routines, full scroll-down workout history on past days, and 1-tap `Copy workout` text export). Optionally enable **Guided Sessions** in Settings for a side-by-side exercise pager (`HorizontalPager`) with next/previous exercise switching. Direct numeric Weight (kg) and Reps (or Distance + Time) entry, day templates with min–max rep ranges (`3 × 8–12`), append-or-replace template loading, in-place exercise swap/remove with undo, customizable barbell/plate calculator, collapsed-by-default set notes, per-set clock timestamps, and Epley Est. 1RM / Max Weight / Rep PR detection. No rest timers, no swipe-to-delete, no stepper clutter.
+- **Opt-in Themes & Gym Companions (`Settings -> Themes & Companions`)** — Defaults to static dark OLED `Carbon` with companion off. Includes 12 WCAG-verified palettes (3 Classic OLED/graphite, 8 frame-paced generative animated themes: `Kyoto Sakura`, `Aurora`, `ASCII Wave`, `Synthwave`, `Topo Alpine`, `Tokyo Rain`, `Ember Forge`, `Starfield`, plus 1 light editorial theme `Daylight Paper`), 4 reactive Canvas gym companions (`Iron Cat`, `Shiba`, `Iron Bot`, `Zen Koi`), `Still` / `Subtle` / `Vivid` motion intensity with Reduce Motion & LTPO frame pacing, and 1-tap `Classic` / `Reset` with Undo.
 - **Training calendar (`Calendar`)** — Monthly grid with muscle-group bars, muscle filter strip, monthly summary metrics, and an expandable day preview that jumps directly into Log.
 - **Local analytics (`Stats`)** — Overview (weekly volume/sets/workouts/reps-per-set bars, 16-week consistency heatmap, cut-safe regression watch), muscle-group breakdown, filterable PR ledger, and per-exercise deep dive (Est. 1RM, Max Weight, Volume, Max Reps, Total Reps, actual 1–12RM table, lifetime summary, searchable history). All charts are custom Jetpack Compose `Canvas` with crosshair touch scrubbing and fullscreen expansion.
-- **Body & automatic sleep (`Body`)** — Daily weight (kg) and waist (cm) check-in with a 7-day moving average chart, plus a zero-battery sleep estimator using `UsageStatsManager` screen/alarm/unlock events paired with Health Connect step confirmation, 7-day initial backfill, and manual override protection.
-- **Lossless FitNotes migration & full CSV portability (`Settings -> Data & Backup`)** — Direct `.fitnotes` SQLite backup importer (workouts, notes, body measurements, routines) with deduplication, RFC-4180 FitNotes CSV import/export, separate CSV schemas for Templates, Exercises, Body/Sleep, and App Config, plus a single-file ZIP backup/restore and raw Room SQLite export.
-- **Health Connect & optional webhook sync (`Body -> Steps & Sync`)** — Periodic 4-hour WorkManager sync reading today and yesterday's Health Connect steps, optional toggleable Health Connect write-back (`ExerciseSessionRecord`, `WeightRecord`), and background JSON POSTs to a configurable HTTPS webhook (e.g., Google Apps Script).
+- **Body & automatic sleep (`Body`)** — Daily weight (kg) with timestamp and waist (cm) check-in with a 7-day moving average chart, plus a zero-battery sleep estimator using `UsageStatsManager` screen/alarm/unlock events (including snoozed, rescheduled, and unattended ringing alarms) paired with Health Connect step confirmation, 7-day backfill/re-scan, and manual override protection.
+- **Lossless FitNotes migration & full CSV portability (`Settings -> Backup & Data`)** — Direct `.fitnotes` SQLite backup importer (workouts, notes, body measurements, routines) with deduplication, RFC-4180 FitNotes CSV import/export (including FitNotes Body Tracker export), separate CSV schemas for Templates, Exercises, Body/Sleep, and App Config, plus a single-file ZIP backup/restore and raw Room SQLite export.
+- **Health Connect & optional webhook sync (`Body -> Steps & Sync`)** — Periodic 4-hour WorkManager sync reading today and yesterday's Health Connect steps, optional toggleable Health Connect write-back (`ExerciseSessionRecord`, `WeightRecord`), and background JSON POSTs with retry/error formatting to a configurable HTTPS webhook (e.g., Google Apps Script).
 
 ## Stack
 
-- **UI:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, custom `Canvas` charts, pure XML adaptive vector icon
+- **UI:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, custom `Canvas` charts and generative backdrops, pure XML adaptive vector icon
 - **Storage:** Room SQLite (`minSdk 28`, `targetSdk 35`, `compileSdk 36`)
 - **Background & Health:** WorkManager, Android Health Connect (`connect-client`), `UsageStatsManager`, OkHttp
-- **Testing:** JUnit 4, Robolectric, MockWebServer, Roborazzi headless JVM screenshot tests (114 unit tests + 33 rendered screens including `1.25x` font-scale stress cases)
-- **Packaging:** R8 minified release APK (~4.3 MB)
+- **Testing:** JUnit 4, Robolectric, MockWebServer, Roborazzi headless JVM screenshot tests (181 unit tests + 53 rendered screens including `1.25x` font-scale stress cases)
+- **Packaging:** R8 minified release APK (~4.7 MB)
 
 ## Building locally
 
@@ -57,7 +66,7 @@ Requires JDK 17 and an Android SDK with platform 36 installed (`sdk.dir` in `loc
 
 The app works 100% offline with no webhook configured. If you want automatic sync to your own Google Sheet or HTTPS endpoint, you can either:
 
-1. Configure it inside the app under **Settings -> Sync Webhook**, or
+1. Configure it inside the app under **Settings -> Webhook Endpoint** (or **Body -> Steps & Sync -> Edit**), or
 2. Bake defaults into your local build by adding these keys to the gitignored `local.properties`:
    ```properties
    REPS_WEBHOOK_URL=https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec
@@ -73,7 +82,7 @@ The client sends `application/json` POSTs (and follows Apps Script's `302 -> GET
 <details>
 <summary>Example Google Apps Script receiver (<code>Code.gs</code>)</summary>
 
-Create a Google Sheet, open **Extensions -> Apps Script**, paste this into `Code.gs`, replace `SECRET_TOKEN`, and deploy as a **Web app** (**Execute as: Me**, **Who has access: Anyone**). Paste the resulting `/exec` URL and token into **Settings -> Sync Webhook**.
+Create a Google Sheet, open **Extensions -> Apps Script**, paste this into `Code.gs`, replace `SECRET_TOKEN`, and deploy as a **Web app** (**Execute as: Me**, **Who has access: Anyone**). Paste the resulting `/exec` URL and token into **Settings -> Webhook Endpoint**.
 
 ```javascript
 const SECRET_TOKEN = "CHANGE_ME_SECRET_TOKEN";

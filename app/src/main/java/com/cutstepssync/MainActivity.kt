@@ -2,6 +2,7 @@ package com.cutstepssync
 
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -16,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +39,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,11 +49,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -74,21 +81,31 @@ import com.cutstepssync.data.db.WorkoutSetEntity
 import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.data.sync.HealthConnectWriter
 import com.cutstepssync.ui.AppUiState
+import com.cutstepssync.ui.IndexedWorkoutSets
 import com.cutstepssync.ui.MainViewModel
 import com.cutstepssync.ui.TemplateLoadMode
+import com.cutstepssync.ui.screens.BackupDataScreen
 import com.cutstepssync.ui.screens.BodySyncScreen
 import com.cutstepssync.ui.screens.CalendarScreen
-import com.cutstepssync.ui.screens.DataBackupScreen
 import com.cutstepssync.ui.screens.ExerciseStatsScreen
 import com.cutstepssync.ui.screens.ImportSummaryModal
 import com.cutstepssync.ui.screens.LogScreen
+import com.cutstepssync.ui.screens.SettingsScreen
 import com.cutstepssync.ui.screens.SleepTrackerScreen
 import com.cutstepssync.ui.screens.StatsOverviewScreen
 import com.cutstepssync.ui.screens.SyncHubScreen
+import com.cutstepssync.ui.screens.ThemeStudioScreen
+import com.cutstepssync.ui.theme.AmbientThemeBackdrop
+import com.cutstepssync.ui.theme.GymCompanionId
+import com.cutstepssync.ui.theme.LocalAmbientBackdropActive
+import com.cutstepssync.ui.theme.LocalRepsPalette
+import com.cutstepssync.ui.theme.LocalThemeMotionLevel
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
 import com.cutstepssync.ui.theme.RepsPaletteId
 import com.cutstepssync.ui.theme.RepsTheme
+import com.cutstepssync.ui.theme.ThemeMotionLevel
+import com.cutstepssync.ui.theme.rememberSystemReduceMotion
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -101,7 +118,10 @@ object RepsRoutes {
     const val BODY = "body"
     const val SLEEP = "body/sleep"
     const val SYNC = "body/sync"
-    const val DATA = "body/data"
+    const val SETTINGS = "settings"
+    const val DATA = SETTINGS
+    const val BACKUP = "settings/backup"
+    const val THEMES = "settings/appearance"
 
     fun statsExercise(exerciseId: Long): String = "stats/exercise/$exerciseId"
     fun logDate(date: LocalDate): String = "log_date/${date.toEpochDay()}"
@@ -147,6 +167,7 @@ private fun RepsAppContainer(
     val exercises by vm.exercises.collectAsStateWithLifecycle()
     val allExercises by vm.allExercises.collectAsStateWithLifecycle()
     val allSets by vm.allSets.collectAsStateWithLifecycle()
+    val indexedSets by vm.indexedSets.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
     val bodyMetrics by vm.bodyMetrics.collectAsStateWithLifecycle()
 
@@ -232,7 +253,26 @@ private fun RepsAppContainer(
     }
 
     val activePaletteId = RepsPaletteId.fromId(uiState.persistedSyncState?.themePaletteId)
-    RepsTheme(paletteId = activePaletteId) {
+    val activePalette = com.cutstepssync.ui.theme.RepsPalettes.forId(activePaletteId)
+    val activeMotionLevel = ThemeMotionLevel.fromId(uiState.persistedSyncState?.themeMotionLevel)
+    val activeCompanionId = GymCompanionId.fromId(uiState.persistedSyncState?.gymCompanionId)
+    val reduceMotion = rememberSystemReduceMotion()
+    val view = LocalView.current
+    LaunchedEffect(activePaletteId) {
+        val window = (context as? ComponentActivity)?.window
+        if (window != null) {
+            window.setBackgroundDrawable(ColorDrawable(activePalette.canvas.toArgb()))
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = activePaletteId.isLight
+            controller.isAppearanceLightNavigationBars = activePaletteId.isLight
+        }
+    }
+    RepsTheme(
+        paletteId = activePaletteId,
+        motionLevel = activeMotionLevel,
+        companionId = activeCompanionId,
+        reduceMotion = reduceMotion,
+    ) {
         RepsNavShell(
         navController = navController,
         showRationaleBanner = showRationaleBanner,
@@ -241,10 +281,12 @@ private fun RepsAppContainer(
         exercises = exercises,
         allExercisesIncludingArchived = allExercises,
         allSets = allSets,
+        indexedSets = indexedSets,
         templates = templates,
         bodyMetrics = bodyMetrics,
         onSelectDate = vm::selectDate,
         onSelectExercise = vm::selectExerciseForDate,
+        onSetSessionMode = vm::setSessionModeForDate,
         onAddExerciseToDate = vm::addExerciseToDateQueue,
         onRemoveExerciseFromDate = { date, exerciseId ->
             val exName = exercises.firstOrNull { it.id == exerciseId }?.name
@@ -369,6 +411,51 @@ private fun RepsAppContainer(
         onSetBarbellWeightKg = vm::setBarbellWeightKg,
         onSetAvailablePlatesKg = vm::setAvailablePlatesKg,
         onSetThemePaletteId = vm::setThemePaletteId,
+        onSetThemeMotionLevel = vm::setThemeMotionLevel,
+        onSetGymCompanionId = vm::setGymCompanionId,
+        onSetGuidedSessionsEnabled = vm::setGuidedSessionsEnabled,
+        onResetAppearance = {
+            val prev = uiState.persistedSyncState
+            vm.setAppearance()
+            if (prev != null) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Appearance reset to Carbon",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        vm.setAppearance(
+                            paletteId = prev.themePaletteId,
+                            motionLevel = prev.themeMotionLevel,
+                            companionId = prev.gymCompanionId,
+                        )
+                    }
+                }
+            }
+        },
+        onResetClassicExperience = {
+            val prev = uiState.persistedSyncState
+            vm.applyClassicExperience()
+            if (prev != null) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Switched to Classic",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        vm.applyClassicExperience(
+                            paletteId = prev.themePaletteId,
+                            motionLevel = prev.themeMotionLevel,
+                            companionId = prev.gymCompanionId,
+                            guidedSessions = prev.guidedSessionsEnabled,
+                        )
+                    }
+                }
+            }
+        },
+        onRecalculateAutoSleep = vm::recalculateAutoSleep,
         onSetWebhookConfig = vm::setWebhookConfig,
         onEnableUsageAccess = {
             runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
@@ -439,11 +526,13 @@ fun RepsNavShell(
     uiState: AppUiState,
     exercises: List<ExerciseEntity>,
     allSets: List<WorkoutSetWithExercise>,
+    indexedSets: IndexedWorkoutSets? = null,
     templates: List<TemplateWithExercises>,
     bodyMetrics: List<BodyMetricEntity>,
     allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
     onSelectDate: (LocalDate) -> Unit,
     onSelectExercise: (LocalDate, Long) -> Unit,
+    onSetSessionMode: (LocalDate, Boolean) -> Unit = { _, _ -> },
     onAddExerciseToDate: (LocalDate, ExerciseEntity) -> Unit,
     onRemoveExerciseFromDate: (LocalDate, Long) -> Unit = { _, _ -> },
     onRemoveExerciseWithSetsFromDate: (LocalDate, Long, (String, () -> Unit) -> Unit) -> Unit = { d, id, _ ->
@@ -491,6 +580,12 @@ fun RepsNavShell(
     onSetBarbellWeightKg: (Double) -> Unit = {},
     onSetAvailablePlatesKg: (List<Double>) -> Unit = {},
     onSetThemePaletteId: (String) -> Unit = {},
+    onSetThemeMotionLevel: (String) -> Unit = {},
+    onSetGymCompanionId: (String) -> Unit = {},
+    onSetGuidedSessionsEnabled: (Boolean) -> Unit = {},
+    onResetAppearance: (() -> Unit)? = null,
+    onResetClassicExperience: (() -> Unit)? = null,
+    onRecalculateAutoSleep: (() -> Unit)? = null,
     onSetWebhookConfig: (String?, String?) -> Unit = { _, _ -> },
     onEnableUsageAccess: () -> Unit,
     onDismissCsvImportSummary: () -> Unit,
@@ -551,7 +646,7 @@ fun RepsNavShell(
                 if (route == RepsRoutes.STATS && currentRoute == RepsRoutes.STATS_EXERCISE_PATTERN) {
                     popUpTo(RepsRoutes.STATS_EXERCISE_PATTERN) { inclusive = true }
                 }
-                if (route == RepsRoutes.BODY && (currentRoute == RepsRoutes.SLEEP || currentRoute == RepsRoutes.SYNC || currentRoute == RepsRoutes.DATA)) {
+                if (route == RepsRoutes.BODY && (currentRoute == RepsRoutes.SLEEP || currentRoute == RepsRoutes.SYNC || currentRoute.startsWith(RepsRoutes.SETTINGS))) {
                     popUpTo(currentRoute) { inclusive = true }
                 }
                 launchSingleTop = true
@@ -559,8 +654,22 @@ fun RepsNavShell(
         }
     }
 
-    Scaffold(
-        containerColor = RepsColors.Canvas,
+    val activePalette = LocalRepsPalette.current
+    val activeMotionLevel = LocalThemeMotionLevel.current
+    val pauseRootBackdrop = currentRoute == RepsRoutes.THEMES || currentRoute == RepsRoutes.SETTINGS
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RepsColors.Canvas),
+    ) {
+        AmbientThemeBackdrop(
+            palette = activePalette,
+            motionLevel = if (pauseRootBackdrop) ThemeMotionLevel.OFF else activeMotionLevel,
+            modifier = Modifier.fillMaxSize(),
+        )
+        CompositionLocalProvider(LocalAmbientBackdropActive provides true) {
+            Scaffold(
+                containerColor = ComposeColor.Transparent,
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -651,10 +760,15 @@ fun RepsNavShell(
                         exercises = exercises,
                         allExercisesIncludingArchived = allExercisesIncludingArchived,
                         allSets = allSets,
+                        precomputedSetsByDate = indexedSets?.byDate,
+                        precomputedSetsByExerciseId = indexedSets?.byExerciseId,
                         templates = templates,
                         queuedByDate = uiState.queuedExercisesByDate,
                         activeExerciseIdByDate = uiState.activeExerciseIdByDate,
                         activeTemplateNameByDate = uiState.activeTemplateNameByDate,
+                        sessionModeByDate = uiState.sessionModeByDate,
+                        guidedSessionsEnabled = uiState.persistedSyncState?.guidedSessionsEnabled == true,
+                        onSetSessionMode = onSetSessionMode,
                         hcWriteBackEnabled = uiState.persistedSyncState?.healthConnectWriteBackEnabled == true,
                         hasWriteExercisePermission = uiState.hcWriteStatus.hasWriteExercise,
                         isSyncingWorkouts = uiState.isSyncingWorkouts,
@@ -720,10 +834,15 @@ fun RepsNavShell(
                         exercises = exercises,
                         allExercisesIncludingArchived = allExercisesIncludingArchived,
                         allSets = allSets,
+                        precomputedSetsByDate = indexedSets?.byDate,
+                        precomputedSetsByExerciseId = indexedSets?.byExerciseId,
                         templates = templates,
                         queuedByDate = uiState.queuedExercisesByDate,
                         activeExerciseIdByDate = uiState.activeExerciseIdByDate,
                         activeTemplateNameByDate = uiState.activeTemplateNameByDate,
+                        sessionModeByDate = uiState.sessionModeByDate,
+                        guidedSessionsEnabled = uiState.persistedSyncState?.guidedSessionsEnabled == true,
+                        onSetSessionMode = onSetSessionMode,
                         hcWriteBackEnabled = uiState.persistedSyncState?.healthConnectWriteBackEnabled == true,
                         hasWriteExercisePermission = uiState.hcWriteStatus.hasWriteExercise,
                         isSyncingWorkouts = uiState.isSyncingWorkouts,
@@ -783,12 +902,14 @@ fun RepsNavShell(
                         selectedDate = uiState.selectedDate,
                         activeTemplateNameByDate = uiState.activeTemplateNameByDate,
                         onOpenInLog = { date ->
+                            onSetSessionMode(date, false)
                             navController.navigate(RepsRoutes.logDate(date)) {
                                 launchSingleTop = true
                             }
                         },
                         onOpenExerciseInLog = { date, exerciseId ->
                             onSelectExercise(date, exerciseId)
+                            onSetSessionMode(date, true)
                             navController.navigate(RepsRoutes.logDate(date)) {
                                 launchSingleTop = true
                             }
@@ -842,6 +963,7 @@ fun RepsNavShell(
                         },
                         onOpenDateInLog = { date, exId ->
                             onSelectExercise(date, exId)
+                            onSetSessionMode(date, true)
                             navController.navigate(RepsRoutes.logDate(date)) {
                                 launchSingleTop = true
                             }
@@ -903,11 +1025,7 @@ fun RepsNavShell(
                         isSyncingSteps = uiState.isSyncingSteps,
                         isSyncingWorkouts = uiState.isSyncingWorkouts,
                         onBack = { navController.popBackStack(RepsRoutes.SYNC, inclusive = true) },
-                        onOpenDataBackup = {
-                            navController.navigate(RepsRoutes.DATA) {
-                                launchSingleTop = true
-                            }
-                        },
+                        onSetWebhookConfig = onSetWebhookConfig,
                         onGrantStepPermissions = onGrantStepPermissions,
                         onOpenHealthConnectPlayStore = onOpenHealthConnectPlayStore,
                         onSyncStepsNow = onSyncStepsNow,
@@ -924,22 +1042,58 @@ fun RepsNavShell(
                         fallAsleepOffsetMinutes = uiState.persistedSyncState?.sleepFallAsleepOffsetMinutes ?: 10,
                         sleepTargetHours = uiState.persistedSyncState?.sleepTargetHours ?: 7.5,
                         onBack = { navController.popBackStack(RepsRoutes.SLEEP, inclusive = true) },
+                        onOpenSettings = {
+                            navController.navigate(RepsRoutes.SETTINGS) {
+                                launchSingleTop = true
+                            }
+                        },
                         onEnableUsageAccess = onEnableUsageAccess,
                         onSelectFallAsleepOffset = onSelectSleepOffset,
                         onSelectSleepTargetHours = onSetSleepTargetHours,
+                        onRecalculateAutoSleep = onRecalculateAutoSleep,
                         onSaveManualSleep = onSaveManualSleep,
                         onClearSleep = onClearSleep,
                     )
                 }
 
-                composable(RepsRoutes.DATA) {
-                    DataBackupScreen(
+                composable(RepsRoutes.SETTINGS) {
+                    SettingsScreen(
                         persistedSyncState = uiState.persistedSyncState,
+                        hcStatus = uiState.hcStatus,
+                        hcWriteStatus = uiState.hcWriteStatus,
+                        hasUsageAccess = uiState.hasUsageAccess,
+                        onBack = { navController.popBackStack(RepsRoutes.SETTINGS, inclusive = true) },
+                        onOpenThemeStudio = {
+                            navController.navigate(RepsRoutes.THEMES) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenSyncHub = {
+                            navController.navigate(RepsRoutes.SYNC) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenBackupData = {
+                            navController.navigate(RepsRoutes.BACKUP) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onSetGuidedSessionsEnabled = onSetGuidedSessionsEnabled,
+                        onSetBarbellWeightKg = onSetBarbellWeightKg,
+                        onSetAvailablePlatesKg = onSetAvailablePlatesKg,
+                        onSetSleepTargetHours = onSetSleepTargetHours,
+                        onSelectSleepOffset = onSelectSleepOffset,
+                        onEnableUsageAccess = onEnableUsageAccess,
+                        onRecalculateAutoSleep = onRecalculateAutoSleep,
+                        onSetWebhookConfig = onSetWebhookConfig,
+                        onResetClassicExperience = onResetClassicExperience,
+                    )
+                }
+
+                composable(RepsRoutes.BACKUP) {
+                    BackupDataScreen(
                         isImporting = uiState.isImportingBackup,
-                        csvImportSummary = null,
-                        sqliteImportSummary = null,
-                        universalImportSummary = null,
-                        onBack = { navController.popBackStack(RepsRoutes.DATA, inclusive = true) },
+                        onBack = { navController.popBackStack(RepsRoutes.BACKUP, inclusive = true) },
                         onDismissCsvImportSummary = onDismissCsvImportSummary,
                         onDismissSqliteImportSummary = onDismissSqliteImportSummary,
                         onDismissUniversalImportSummary = onDismissUniversalImportSummary,
@@ -959,14 +1113,25 @@ fun RepsNavShell(
                         onExportConfigCsv = onExportConfigCsv,
                         onImportFitNotesSqlite = onImportFitNotesSqlite,
                         onExportRawDb = onExportRawDb,
-                        onSetBarbellWeightKg = onSetBarbellWeightKg,
-                        onSetSleepTargetHours = onSetSleepTargetHours,
-                        onSetThemePaletteId = onSetThemePaletteId,
-                        onSetWebhookConfig = onSetWebhookConfig,
+                    )
+                }
+
+                composable(RepsRoutes.THEMES) {
+                    ThemeStudioScreen(
+                        activePaletteId = RepsPaletteId.fromId(uiState.persistedSyncState?.themePaletteId),
+                        activeMotionLevel = ThemeMotionLevel.fromId(uiState.persistedSyncState?.themeMotionLevel),
+                        activeCompanionId = GymCompanionId.fromId(uiState.persistedSyncState?.gymCompanionId),
+                        onSelectPalette = { id -> onSetThemePaletteId(id.id) },
+                        onSelectMotionLevel = { lvl -> onSetThemeMotionLevel(lvl.id) },
+                        onSelectCompanion = { comp -> onSetGymCompanionId(comp.id) },
+                        onResetAppearance = onResetAppearance,
+                        onBack = { navController.popBackStack(RepsRoutes.THEMES, inclusive = true) },
                     )
                 }
             }
         }
+    }
+    }
     }
 
     // Root-level import summary dialogs so imports triggered from Log->Templates OR Body->Data always display

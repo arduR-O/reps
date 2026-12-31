@@ -2,6 +2,9 @@ package com.cutstepssync
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.cutstepssync.ui.theme.GymCompanionId
+import com.cutstepssync.ui.theme.RepsPaletteId
+import com.cutstepssync.ui.theme.ThemeMotionLevel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -26,12 +29,18 @@ data class PersistedSyncState(
     val barbellWeightKg: Double = 20.0,
     val availablePlatesKg: List<Double> = DEFAULT_AVAILABLE_PLATES_KG,
     val themePaletteId: String = DEFAULT_THEME_PALETTE_ID,
+    val themeMotionLevel: String = DEFAULT_THEME_MOTION_LEVEL,
+    val gymCompanionId: String = DEFAULT_GYM_COMPANION_ID,
+    val guidedSessionsEnabled: Boolean = DEFAULT_GUIDED_SESSIONS_ENABLED,
     val webhookUrl: String = WebhookClient.DEFAULT_ENDPOINT_URL,
     val webhookToken: String = WebhookClient.DEFAULT_TOKEN,
 ) {
     companion object {
         val DEFAULT_AVAILABLE_PLATES_KG: List<Double> = listOf(25.0, 20.0, 15.0, 10.0, 5.0, 2.5, 1.25)
         const val DEFAULT_THEME_PALETTE_ID: String = "carbon"
+        const val DEFAULT_THEME_MOTION_LEVEL: String = "subtle"
+        const val DEFAULT_GYM_COMPANION_ID: String = "none"
+        const val DEFAULT_GUIDED_SESSIONS_ENABLED: Boolean = false
     }
 }
 
@@ -69,10 +78,10 @@ class SyncPreferences(context: Context) {
         sleepTargetHours = prefs.getFloat(KEY_SLEEP_TARGET_HOURS, 7.5f).toDouble(),
         barbellWeightKg = prefs.getFloat(KEY_BARBELL_WEIGHT_KG, 20.0f).toDouble(),
         availablePlatesKg = parseAvailablePlates(prefs.getString(KEY_AVAILABLE_PLATES_KG, null)),
-        themePaletteId = prefs.getString(KEY_THEME_PALETTE, PersistedSyncState.DEFAULT_THEME_PALETTE_ID)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: PersistedSyncState.DEFAULT_THEME_PALETTE_ID,
+        themePaletteId = RepsPaletteId.fromId(prefs.getString(KEY_THEME_PALETTE, PersistedSyncState.DEFAULT_THEME_PALETTE_ID)).id,
+        themeMotionLevel = ThemeMotionLevel.fromId(prefs.getString(KEY_THEME_MOTION, PersistedSyncState.DEFAULT_THEME_MOTION_LEVEL)).id,
+        gymCompanionId = GymCompanionId.fromId(prefs.getString(KEY_GYM_COMPANION, PersistedSyncState.DEFAULT_GYM_COMPANION_ID)).id,
+        guidedSessionsEnabled = prefs.getBoolean(KEY_GUIDED_SESSIONS, PersistedSyncState.DEFAULT_GUIDED_SESSIONS_ENABLED),
         webhookUrl = if (prefs.contains(KEY_WEBHOOK_URL)) {
             prefs.getString(KEY_WEBHOOK_URL, "").orEmpty().trim()
         } else {
@@ -166,18 +175,62 @@ class SyncPreferences(context: Context) {
         prefs.edit().putString(KEY_AVAILABLE_PLATES_KG, sanitized.joinToString(",")).apply()
     }
 
-    /** Persist active color palette ID (carbon, pitch, monochrome, slate). */
+    /** Persist active color palette ID if it matches a supported [RepsPaletteId]. */
     fun setThemePaletteId(paletteId: String) {
         val normalized = paletteId.trim().lowercase()
-        if (normalized.isEmpty()) return
+        if (normalized !in RepsPaletteId.ALL_IDS) return
         prefs.edit().putString(KEY_THEME_PALETTE, normalized).apply()
     }
 
-    /** Persist custom Apps Script webhook URL and token (empty string disables webhook sync explicitly). */
+    /** Persist ambient theme motion intensity (`off`, `subtle`, `vivid`). */
+    fun setThemeMotionLevel(level: String) {
+        val normalized = level.trim().lowercase()
+        if (ThemeMotionLevel.entries.none { it.id == normalized }) return
+        prefs.edit().putString(KEY_THEME_MOTION, normalized).apply()
+    }
+
+    /** Persist active optional gym companion (`none`, `iron_cat`, `pixel_shiba`, `mini_mech`, `zen_koi`). */
+    fun setGymCompanionId(companionId: String) {
+        val normalized = companionId.trim().lowercase()
+        if (GymCompanionId.entries.none { it.id == normalized }) return
+        prefs.edit().putString(KEY_GYM_COMPANION, normalized).apply()
+    }
+
+    /** Atomically persist palette, motion, companion (and optionally guided sessions) in one prefs transaction. */
+    fun setAppearance(
+        paletteId: String,
+        motionLevel: String,
+        companionId: String,
+        guidedSessionsEnabled: Boolean? = null,
+    ) {
+        val cleanPalette = RepsPaletteId.fromId(paletteId).id
+        val cleanMotion = ThemeMotionLevel.fromId(motionLevel).id
+        val cleanCompanion = GymCompanionId.fromId(companionId).id
+        prefs.edit().apply {
+            putString(KEY_THEME_PALETTE, cleanPalette)
+            putString(KEY_THEME_MOTION, cleanMotion)
+            putString(KEY_GYM_COMPANION, cleanCompanion)
+            if (guidedSessionsEnabled != null) {
+                putBoolean(KEY_GUIDED_SESSIONS, guidedSessionsEnabled)
+            }
+            apply()
+        }
+    }
+
+    /** Persist opt-in preference for auto-entering Guided Session Mode vs classic FitNotes day overview. */
+    fun setGuidedSessionsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GUIDED_SESSIONS, enabled).apply()
+    }
+
+    /**
+     * Persist custom Apps Script webhook URL and token:
+     * - `null` removes the override so `load()` restores the build's default endpoint/token.
+     * - `""` (empty string) explicitly disables webhook sync ("Local Only").
+     */
     fun setWebhookConfig(url: String?, token: String?) {
         prefs.edit().apply {
-            putString(KEY_WEBHOOK_URL, url?.trim().orEmpty())
-            putString(KEY_WEBHOOK_TOKEN, token?.trim().orEmpty())
+            if (url == null) remove(KEY_WEBHOOK_URL) else putString(KEY_WEBHOOK_URL, url.trim())
+            if (token == null) remove(KEY_WEBHOOK_TOKEN) else putString(KEY_WEBHOOK_TOKEN, token.trim())
             apply()
         }
     }
@@ -225,6 +278,9 @@ class SyncPreferences(context: Context) {
         private const val KEY_BARBELL_WEIGHT_KG = "barbell_weight_kg"
         private const val KEY_AVAILABLE_PLATES_KG = "available_plates_kg"
         private const val KEY_THEME_PALETTE = "theme_palette"
+        private const val KEY_THEME_MOTION = "theme_motion"
+        private const val KEY_GYM_COMPANION = "gym_companion"
+        private const val KEY_GUIDED_SESSIONS = "guided_sessions_enabled"
         private const val KEY_WEBHOOK_URL = "webhook_url"
         private const val KEY_WEBHOOK_TOKEN = "webhook_token"
 

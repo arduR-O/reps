@@ -63,8 +63,8 @@ jobs:
           printf '%s\n' \
             "Prebuilt offline-first APK for Reps (${RELEASE_TAG})." \
             "" \
-            "- No webhook URL or token is baked into this APK — configure your own under **Settings -> Sync Webhook** if needed." \
-            "- Signed with an ephemeral debug keystore; export a ZIP backup under **Settings -> Data & Backup** before reinstalling a newer release." \
+            "- No webhook URL or token is baked into this APK — configure your own under **Settings -> Webhook Endpoint** if needed." \
+            "- Signed with an ephemeral debug keystore; export a ZIP backup under **Settings -> Backup & Data** before reinstalling a newer release." \
             > release-assets/notes.md
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "release-assets/Reps-${RELEASE_TAG}.apk" "release-assets/Reps-${RELEASE_TAG}.apk.sha256" --clobber

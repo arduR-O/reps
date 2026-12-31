@@ -23,8 +23,10 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -53,17 +55,18 @@ import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.FullscreenChartContent
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.components.formatKgOneDecimal
+import com.cutstepssync.ui.screens.BackupDataScreen
 import com.cutstepssync.ui.screens.BodySyncScreen
 import com.cutstepssync.ui.screens.CalendarScreen
 import com.cutstepssync.ui.screens.CsvFormatGuideSheetContent
 import com.cutstepssync.ui.screens.CsvFormatTab
-import com.cutstepssync.ui.screens.DataBackupScreen
 import com.cutstepssync.ui.screens.ExerciseHistorySheetContent
 import com.cutstepssync.ui.screens.ExerciseSearchSheetContent
 import com.cutstepssync.ui.screens.ExerciseStatsScreen
 import com.cutstepssync.ui.screens.FlatFilterChip
 import com.cutstepssync.ui.screens.LogScreen
 import com.cutstepssync.ui.screens.QuietMetricChip
+import com.cutstepssync.ui.screens.SettingsScreen
 import com.cutstepssync.ui.screens.SleepTrackerScreen
 import com.cutstepssync.ui.screens.StatsOverviewScreen
 import com.cutstepssync.ui.screens.StatsTabSegment
@@ -71,10 +74,16 @@ import com.cutstepssync.ui.screens.SyncHubScreen
 import com.cutstepssync.ui.screens.TemplateBuilderSheetContent
 import com.cutstepssync.ui.screens.TemplateLoadModeDialog
 import com.cutstepssync.ui.screens.TemplatesSheetContent
+import com.cutstepssync.ui.screens.ThemeStudioScreen
+import com.cutstepssync.ui.theme.AmbientThemeBackdrop
+import com.cutstepssync.ui.theme.GymCompanionId
+import com.cutstepssync.ui.theme.LocalAmbientBackdropActive
+import com.cutstepssync.ui.theme.LocalRepsPalette
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
 import com.cutstepssync.ui.theme.RepsPaletteId
 import com.cutstepssync.ui.theme.RepsTheme
+import com.cutstepssync.ui.theme.ThemeMotionLevel
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
 import org.junit.Test
@@ -232,6 +241,7 @@ class ScreenScreenshotTest {
                     templates = fixtureTemplates,
                     queuedByDate = queue,
                     activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
                     hcWriteBackEnabled = true,
                     hasWriteExercisePermission = true,
                     isSyncingWorkouts = false,
@@ -694,7 +704,7 @@ class ScreenScreenshotTest {
                     isSyncingSteps = false,
                     isSyncingWorkouts = false,
                     onBack = {},
-                    onOpenDataBackup = {},
+                    onSetWebhookConfig = { _, _ -> },
                     onGrantStepPermissions = {},
                     onOpenHealthConnectPlayStore = {},
                     onSyncAllNow = {},
@@ -794,6 +804,7 @@ class ScreenScreenshotTest {
                     templates = fixtureTemplates,
                     queuedByDate = queue,
                     activeExerciseIdByDate = mapOf(today.toString() to 11L),
+                    guidedSessionsEnabled = true,
                     hcWriteBackEnabled = true,
                     hasWriteExercisePermission = true,
                     isSyncingWorkouts = false,
@@ -839,19 +850,97 @@ class ScreenScreenshotTest {
     }
 
     @Test
-    fun capture16_dataCsvManager() {
+    fun capture16_settingsHome() {
         composeRule.setContent {
             RepsTheme {
-                DataBackupScreen(
+                SettingsScreen(
                     persistedSyncState = fixtureSyncState,
-                    isImporting = false,
-                    csvImportSummary = null,
-                    sqliteImportSummary = null,
-                    universalImportSummary = null,
+                    hcStatus = HealthConnectStatus(
+                        availability = SdkAvailability.AVAILABLE,
+                        hasReadSteps = true,
+                        hasBackgroundRead = true,
+                        backgroundReadSupported = true,
+                    ),
+                    hcWriteStatus = WriteBackPermissionStatus(true, true),
+                    hasUsageAccess = true,
                     onBack = {},
-                    onDismissCsvImportSummary = {},
-                    onDismissSqliteImportSummary = {},
-                    onDismissUniversalImportSummary = {},
+                    onOpenThemeStudio = {},
+                    onOpenSyncHub = {},
+                    onOpenBackupData = {},
+                    onSetBarbellWeightKg = {},
+                    onSetAvailablePlatesKg = {},
+                    onSetSleepTargetHours = {},
+                    onSelectSleepOffset = {},
+                    onRecalculateAutoSleep = {},
+                    onSetWebhookConfig = { _, _ -> },
+                    onResetClassicExperience = {},
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/16_settings_home.png")
+    }
+
+    @Test
+    fun capture39_settingsSakuraCustomized() {
+        val customState = fixtureSyncState.copy(
+            themePaletteId = "sakura",
+            themeMotionLevel = "vivid",
+            gymCompanionId = "iron_cat",
+            guidedSessionsEnabled = true,
+        )
+        composeRule.setContent {
+            RepsTheme(
+                paletteId = RepsPaletteId.SAKURA,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.IRON_CAT,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RepsColors.Canvas),
+                ) {
+                    AmbientThemeBackdrop(
+                        palette = LocalRepsPalette.current,
+                        motionLevel = ThemeMotionLevel.VIVID,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    CompositionLocalProvider(LocalAmbientBackdropActive provides true) {
+                        SettingsScreen(
+                            persistedSyncState = customState,
+                            hcStatus = HealthConnectStatus(
+                                availability = SdkAvailability.AVAILABLE,
+                                hasReadSteps = true,
+                                hasBackgroundRead = true,
+                                backgroundReadSupported = true,
+                            ),
+                            hcWriteStatus = WriteBackPermissionStatus(true, true),
+                            hasUsageAccess = true,
+                            onBack = {},
+                            onOpenThemeStudio = {},
+                            onOpenSyncHub = {},
+                            onOpenBackupData = {},
+                            onSetBarbellWeightKg = {},
+                            onSetAvailablePlatesKg = {},
+                            onSetSleepTargetHours = {},
+                            onSelectSleepOffset = {},
+                            onRecalculateAutoSleep = {},
+                            onSetWebhookConfig = { _, _ -> },
+                            onResetClassicExperience = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/39_settings_sakura.png")
+    }
+
+    @Test
+    fun capture40_backupData() {
+        composeRule.setContent {
+            RepsTheme {
+                BackupDataScreen(
+                    isImporting = false,
+                    onBack = {},
                     onImportSmartCsv = {},
                     onExportAllCsvZip = {},
                     onImportAllCsvZip = {},
@@ -867,14 +956,10 @@ class ScreenScreenshotTest {
                     onExportConfigCsv = {},
                     onImportFitNotesSqlite = {},
                     onExportRawDb = {},
-                    onSetBarbellWeightKg = {},
-                    onSetSleepTargetHours = {},
-                    onSetThemePaletteId = {},
-                    onSetWebhookConfig = { _, _ -> },
                 )
             }
         }
-        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/16_data_csv_manager.png")
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/40_backup_data.png")
     }
 
     @Test
@@ -938,6 +1023,7 @@ class ScreenScreenshotTest {
                     templates = fixtureTemplates,
                     queuedByDate = queue,
                     activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
                     hcWriteBackEnabled = true,
                     hasWriteExercisePermission = true,
                     isSyncingWorkouts = false,
@@ -980,6 +1066,7 @@ class ScreenScreenshotTest {
                     templates = fixtureTemplates,
                     queuedByDate = queue,
                     activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
                     hcWriteBackEnabled = true,
                     hasWriteExercisePermission = true,
                     isSyncingWorkouts = false,
@@ -1003,10 +1090,538 @@ class ScreenScreenshotTest {
         composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/26_log_monochrome.png")
     }
 
+    @Test
+    fun capture27_logFitNotesOverview() {
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.CARBON,
+                companionId = GymCompanionId.IRON_CAT,
+            ) {
+                LogScreen(
+                    today = today.plusDays(1),
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = mapOf(
+                        today.toString() to listOf(
+                            QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                            QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                            QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+                            QueuedExerciseSlot(4, targetSets = 3, targetReps = 8, targetRepsMax = 10),
+                            QueuedExerciseSlot(5, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                        ),
+                    ),
+                    activeExerciseIdByDate = emptyMap(),
+                    activeTemplateNameByDate = mapOf(today.toString() to "Upper A"),
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/27_log_fitnotes_overview.png")
+    }
+
+    @Test
+    fun capture28_themeStudio() {
+        composeRule.setContent {
+            RepsTheme(
+                paletteId = RepsPaletteId.SAKURA,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.IRON_CAT,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RepsColors.Canvas),
+                ) {
+                    AmbientThemeBackdrop(
+                        palette = LocalRepsPalette.current,
+                        motionLevel = ThemeMotionLevel.VIVID,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    CompositionLocalProvider(LocalAmbientBackdropActive provides true) {
+                        ThemeStudioScreen(
+                            activePaletteId = RepsPaletteId.SAKURA,
+                            activeMotionLevel = ThemeMotionLevel.VIVID,
+                            activeCompanionId = GymCompanionId.IRON_CAT,
+                            onSelectPalette = {},
+                            onSelectMotionLevel = {},
+                            onSelectCompanion = {},
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/28_theme_studio.png")
+    }
+
+    @Test
+    fun capture29_logSakuraCat() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.SAKURA,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.IRON_CAT,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/29_log_sakura_cat.png")
+    }
+
+    @Test
+    fun capture30_logAuroraShiba() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.AURORA,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.PIXEL_SHIBA,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/30_log_aurora_shiba.png")
+    }
+
+    @Test
+    fun capture31_logEmberMechOverview() {
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.EMBER,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.MINI_MECH,
+            ) {
+                LogScreen(
+                    today = today.plusDays(1),
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = mapOf(
+                        today.toString() to listOf(
+                            QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                            QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                            QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+                        ),
+                    ),
+                    activeExerciseIdByDate = emptyMap(),
+                    activeTemplateNameByDate = mapOf(today.toString() to "Upper A"),
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/31_log_ember_mech.png")
+    }
+
+    @Test
+    fun capture32_logPaperLightTheme() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.PAPER,
+                companionId = GymCompanionId.ZEN_KOI,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/32_log_paper_light.png")
+    }
+
+    @Test
+    fun capture33_logStarfieldKoiBlank() {
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.STARFIELD,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.ZEN_KOI,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = emptyList(),
+                    templates = fixtureTemplates,
+                    queuedByDate = emptyMap(),
+                    activeExerciseIdByDate = emptyMap(),
+                    hcWriteBackEnabled = false,
+                    hasWriteExercisePermission = false,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/33_log_starfield_koi.png")
+    }
+
+    @Test
+    fun capture34_logAsciiWaveTheme() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.ASCII,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.MINI_MECH,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/34_log_ascii_wave.png")
+    }
+
+    @Test
+    fun capture35_logSynthwaveTheme() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.SYNTHWAVE,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.IRON_CAT,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/35_log_synthwave.png")
+    }
+
+    @Test
+    fun capture36_logTopoAlpineTheme() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.TOPO,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.PIXEL_SHIBA,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/36_log_topo_alpine.png")
+    }
+
+    @Test
+    fun capture37_logTokyoRainTheme() {
+        val queue = mapOf(
+            today.toString() to listOf(
+                QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                QueuedExerciseSlot(2, targetSets = 3, targetReps = 10, targetRepsMax = 12),
+                QueuedExerciseSlot(3, targetSets = 3, targetReps = 6, targetRepsMax = 8),
+            ),
+        )
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.TOKYO_RAIN,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.MINI_MECH,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    templates = fixtureTemplates,
+                    queuedByDate = queue,
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    guidedSessionsEnabled = true,
+                    hcWriteBackEnabled = true,
+                    hasWriteExercisePermission = true,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/37_log_tokyo_rain.png")
+    }
+
+    @Test
+    fun capture38_statsPaperLight() {
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 2,
+                paletteId = RepsPaletteId.PAPER,
+                motionLevel = ThemeMotionLevel.SUBTLE,
+                companionId = GymCompanionId.ZEN_KOI,
+            ) {
+                StatsOverviewScreen(
+                    today = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    onOpenExercise = {},
+                    initialSegment = StatsTabSegment.OVERVIEW,
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/38_stats_paper_light.png")
+    }
+
     @Composable
     private fun PhoneShell(
         selectedTab: Int,
         paletteId: RepsPaletteId = RepsPaletteId.CARBON,
+        motionLevel: ThemeMotionLevel = ThemeMotionLevel.SUBTLE,
+        companionId: GymCompanionId = GymCompanionId.NONE,
         content: @Composable () -> Unit,
     ) {
         val navItems = listOf(
@@ -1015,41 +1630,58 @@ class ScreenScreenshotTest {
             "Stats" to RepsIcons.QueryStats,
             "Body" to RepsIcons.MonitorWeight,
         )
-        RepsTheme(paletteId = paletteId) {
-            Scaffold(
-                containerColor = RepsColors.Canvas,
-                bottomBar = {
-                    Column {
-                        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-                        NavigationBar(
-                            containerColor = RepsColors.NavBarSurface,
-                            tonalElevation = 0.dp,
-                        ) {
-                            navItems.forEachIndexed { idx, (label, icon) ->
-                                NavigationBarItem(
-                                    selected = idx == selectedTab,
-                                    onClick = {},
-                                    icon = { Icon(icon, contentDescription = label) },
-                                    label = { Text(label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = RepsColors.Accent,
-                                        selectedTextColor = RepsColors.Accent,
-                                        indicatorColor = RepsColors.SurfaceRaised,
-                                        unselectedIconColor = RepsColors.TextMuted,
-                                        unselectedTextColor = RepsColors.TextMuted,
-                                    ),
-                                )
+        RepsTheme(
+            paletteId = paletteId,
+            motionLevel = motionLevel,
+            companionId = companionId,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(RepsColors.Canvas),
+            ) {
+                AmbientThemeBackdrop(
+                    palette = LocalRepsPalette.current,
+                    motionLevel = motionLevel,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                CompositionLocalProvider(LocalAmbientBackdropActive provides true) {
+                    Scaffold(
+                        containerColor = Color.Transparent,
+                        bottomBar = {
+                            Column {
+                                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                                NavigationBar(
+                                    containerColor = RepsColors.NavBarSurface,
+                                    tonalElevation = 0.dp,
+                                ) {
+                                    navItems.forEachIndexed { idx, (label, icon) ->
+                                        NavigationBarItem(
+                                            selected = idx == selectedTab,
+                                            onClick = {},
+                                            icon = { Icon(icon, contentDescription = label) },
+                                            label = { Text(label) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = RepsColors.Accent,
+                                                selectedTextColor = RepsColors.Accent,
+                                                indicatorColor = RepsColors.SurfaceRaised,
+                                                unselectedIconColor = RepsColors.TextMuted,
+                                                unselectedTextColor = RepsColors.TextMuted,
+                                            ),
+                                        )
+                                    }
+                                }
                             }
+                        },
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(innerPadding),
+                        ) {
+                            content()
                         }
                     }
-                },
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(innerPadding),
-                ) {
-                    content()
                 }
             }
         }

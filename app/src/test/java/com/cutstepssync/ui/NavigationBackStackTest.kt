@@ -297,8 +297,8 @@ class NavigationBackStackTest {
         // Bottom navigation bar stays visible on LOG_DATE_PATTERN so user is never stranded
         composeRule.onNodeWithText("Calendar").assertExists()
 
-        // Tapping "Today →" inside LOG_DATE_PATTERN updates the header & date instead of staying frozen on Dec 19
-        composeRule.onNodeWithText("Today →").performClick()
+        // Tapping "Today" jump pill inside LOG_DATE_PATTERN updates the header & date instead of staying frozen on Dec 19
+        composeRule.onNodeWithText("Today").performClick()
         composeRule.waitForIdle()
         assertEquals(today, observedDate)
         composeRule.onNodeWithText("Today, Dec 23").assertExists()

@@ -161,7 +161,7 @@ fun CalendarScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(RepsColors.Canvas)
+            .background(RepsColors.ScreenBackground)
             .verticalScroll(rememberScrollState())
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -236,7 +236,7 @@ fun CalendarScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Data and config",
+                        contentDescription = "Settings",
                         tint = RepsColors.TextSecondary,
                         modifier = Modifier.size(20.dp),
                     )

@@ -86,6 +86,7 @@ class AndroidSleepDataSource(private val context: Context) {
         val usageEvents = usageStats.queryEvents(startMs, endMs) ?: return emptyList()
         val event = UsageEvents.Event()
         val signals = mutableListOf<UsageSignal>()
+        val lastClockSignalByPkg = mutableMapOf<String, Long>()
 
         while (usageEvents.hasNextEvent()) {
             usageEvents.getNextEvent(event)
@@ -96,9 +97,23 @@ class AndroidSleepDataSource(private val context: Context) {
                 UsageEvents.Event.KEYGUARD_HIDDEN -> UsageSignalType.KEYGUARD_HIDDEN
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
                     if (SleepInferenceEngine.isAlarmOrClockPackage(pkg)) {
+                        if (pkg != null) lastClockSignalByPkg[pkg] = event.timeStamp
                         UsageSignalType.CLOCK_OR_ALARM_FOREGROUND
                     } else {
                         UsageSignalType.OTHER_FOREGROUND
+                    }
+                }
+                UsageEvents.Event.USER_INTERACTION -> {
+                    if (SleepInferenceEngine.isAlarmOrClockPackage(pkg)) {
+                        val prevTs = if (pkg != null) lastClockSignalByPkg[pkg] else null
+                        if (prevTs == null || event.timeStamp - prevTs > 60_000L) {
+                            if (pkg != null) lastClockSignalByPkg[pkg] = event.timeStamp
+                            UsageSignalType.CLOCK_OR_ALARM_FOREGROUND
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
                     }
                 }
                 else -> null
@@ -110,13 +125,18 @@ class AndroidSleepDataSource(private val context: Context) {
         return signals
     }
 
-    private suspend fun readStepPulses(startMs: Long, endMs: Long): List<StepPulse> {
+    /**
+     * Read granular step pulses from Health Connect. Returns `null` when Health Connect is
+     * unavailable or `READ_STEPS` is not granted so [SleepInferenceEngine] can distinguish
+     * "permission missing" from "genuinely zero steps".
+     */
+    private suspend fun readStepPulses(startMs: Long, endMs: Long): List<StepPulse>? {
         val sdkStatus = HealthConnectClient.getSdkStatus(context, HealthConnectReader.HEALTH_CONNECT_PACKAGE)
-        if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) return emptyList()
+        if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) return null
         return runCatching {
             val client = HealthConnectClient.getOrCreate(context)
             val granted = client.permissionController.getGrantedPermissions()
-            if (HealthConnectReader.READ_STEPS_PERMISSION !in granted) return@runCatching emptyList()
+            if (HealthConnectReader.READ_STEPS_PERMISSION !in granted) return@runCatching null
 
             val response = client.readRecords(
                 ReadRecordsRequest(
@@ -134,6 +154,6 @@ class AndroidSleepDataSource(private val context: Context) {
                     count = rec.count,
                 )
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
     }
 }

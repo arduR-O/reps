@@ -134,12 +134,13 @@ fun RepsModalBottomSheet(
         },
     ) {
         val view = LocalView.current
+        val isLightTheme = RepsColors.IsLight
         SideEffect {
             val dialogWindow = (view.parent as? DialogWindowProvider)?.window
             if (dialogWindow != null) {
                 val controller = WindowCompat.getInsetsController(dialogWindow, view)
-                controller.isAppearanceLightStatusBars = false
-                controller.isAppearanceLightNavigationBars = false
+                controller.isAppearanceLightStatusBars = isLightTheme
+                controller.isAppearanceLightNavigationBars = isLightTheme
             }
         }
         if (sheetGesturesEnabled) {
@@ -155,11 +156,11 @@ fun RepsModalBottomSheet(
     }
 }
 
-/** Flat dark utility container with tonal surface separation and subtle hairline border. */
+/** Flat utility container with lightly frosted glass on atmospheric themes and crisp hairline border. */
 @Composable
 fun FlatCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = RepsColors.Surface,
+    containerColor: Color = RepsColors.CardSurface,
     borderColor: Color = RepsColors.Border,
     shape: Shape = RoundedCornerShape(12.dp),
     contentPadding: PaddingValues = PaddingValues(14.dp),
@@ -201,6 +202,8 @@ fun TabularText(
 fun FlatPrTag(
     label: String,
     modifier: Modifier = Modifier,
+    accentColor: Color = RepsColors.PrAccent,
+    containerColor: Color = RepsColors.PrAccentSubtle,
 ) {
     Text(
         text = label,
@@ -209,12 +212,12 @@ fun FlatPrTag(
             fontSize = 10.sp,
             fontFeatureSettings = "tnum",
         ),
-        color = RepsColors.PrAccent,
+        color = accentColor,
         maxLines = 1,
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(RepsColors.PrAccentSubtle)
-            .border(1.dp, RepsColors.PrAccent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+            .background(containerColor)
+            .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
@@ -307,9 +310,9 @@ fun LabeledNumericBox(
                 .fillMaxWidth()
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onPreviewKeyEvent { keyEvent ->
-                    if (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) {
+                    if (onEnterPressed != null && (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)) {
                         if (keyEvent.type == KeyEventType.KeyUp) {
-                            onEnterPressed?.invoke()
+                            onEnterPressed.invoke()
                         }
                         true
                     } else {
@@ -466,10 +469,10 @@ fun <T> RepsSegmentedControl(
                     .weight(1f)
                     .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (isSelected) RepsColors.SurfaceRaised else Color.Transparent)
+                    .background(if (isSelected) RepsColors.AccentSubtle else Color.Transparent)
                     .then(
                         if (isSelected) {
-                            Modifier.border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(6.dp))
+                            Modifier.border(1.1.dp, RepsColors.Accent.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
                         } else {
                             Modifier
                         },

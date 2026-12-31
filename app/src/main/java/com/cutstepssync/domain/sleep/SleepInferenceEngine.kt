@@ -50,6 +50,14 @@ object SleepInferenceEngine {
     private const val MIN_WAKE_ELAPSED_MS = 210L * 60_000L // 3.5 hours
     private const val MIDNIGHT_BLIP_MAX_ON_MS = 3L * 60_000L // 3 minutes
     private const val BRIEF_WAKE_MAX_ON_MS = 10L * 60_000L // 10 minutes max for a brief unlock-and-back-to-sleep
+    private const val ALARM_SNOOZE_MAX_ON_MS = 5L * 60_000L // 5 minutes max for ringing/snoozing/rescheduling an alarm
+    private const val ALARM_ONLY_SNOOZE_MIN_GAP_MS = 5L * 60_000L // covers 5-10m snoozes and 20-45m rescheduled alarms
+    private const val ALARM_SNOOZE_MAX_GAP_MS = 60L * 60_000L // upper bound for rescheduled alarm gaps
+    private const val ALARM_UNCONFIRMED_FINAL_SNOOZE_MAX_GAP_MS = 12L * 60_000L // final snooze before waking without next alarm
+    private const val ALARM_MIXED_SNOOZE_MIN_GAP_MS = 20L * 60_000L // if another app briefly flashed alongside Clock
+    private const val REPEATED_LOCKSCREEN_MIN_GAP_MS = 4L * 60_000L
+    private const val REPEATED_LOCKSCREEN_MAX_GAP_MS = 15L * 60_000L // standard OEM snooze cadence (5-15m)
+    private const val REPEATED_LOCKSCREEN_MAX_CHAIN_SPAN_MS = 45L * 60_000L
     private const val PASSIVE_NOTIF_MAX_ON_MS = 30_000L // 30 seconds for silent lockscreen notification wakes
     private const val LOOKAHEAD_WINDOW_MS = 120L * 60_000L // 2 hours
     private const val BACK_TO_SLEEP_GAP_MS = 60L * 60_000L // 60 minutes
@@ -72,11 +80,13 @@ object SleepInferenceEngine {
     fun infer(
         wakeDate: LocalDate,
         events: List<UsageSignal>,
-        stepPulses: List<StepPulse>,
+        stepPulses: List<StepPulse>?,
         zoneId: ZoneId,
         fallAsleepOffsetMinutes: Int = 10,
         windowEndOverrideMs: Long? = null,
     ): InferredSleep? {
+        val hasStepData = stepPulses != null
+        val safeStepPulses = stepPulses.orEmpty()
         val windowStartMs = wakeDate.minusDays(1).atTime(20, 0).atZone(zoneId).toInstant().toEpochMilli()
         val defaultWindowEndMs = wakeDate.atTime(14, 0).atZone(zoneId).toInstant().toEpochMilli()
         val windowEndMs = windowEndOverrideMs?.coerceIn(windowStartMs, defaultWindowEndMs) ?: defaultWindowEndMs
@@ -94,7 +104,7 @@ object SleepInferenceEngine {
         val rawOffBlocks = coalescePassiveNotifications(
             rawBlocks = extractScreenOffBlocks(sorted, windowEndMs),
             sortedEvents = sorted,
-            stepPulses = stepPulses,
+            stepPulses = safeStepPulses,
         )
         if (rawOffBlocks.isEmpty()) return null
 
@@ -111,11 +121,14 @@ object SleepInferenceEngine {
             var currentEndMs = rawOffBlocks[startIdx].endMs
             var endedClosed = rawOffBlocks[startIdx].closedByEvent
             var idx = startIdx
+            var inLockscreenAlarmChain = false
+            var lockscreenChainStartMs: Long? = null
 
             while (idx < rawOffBlocks.lastIndex) {
                 val wakeOnStartMs = currentEndMs
                 val nextOff = rawOffBlocks[idx + 1]
                 val screenOnDurationMs = (nextOff.startMs - wakeOnStartMs).coerceAtLeast(0L)
+                val nextOffDurationMs = (nextOff.endMs - nextOff.startMs).coerceAtLeast(0L)
                 val elapsedSleepMs = wakeOnStartMs - blockStartMs
 
                 val onWindowEvents = sorted.filter { it.timestampMs in wakeOnStartMs..nextOff.startMs }
@@ -128,7 +141,7 @@ object SleepInferenceEngine {
                 // Rule 4: Midnight blips (<3 min non-alarm screen-on before 04:30 AM with <15 steps)
                 // merge overnight. Before midnight (20:00-23:59), only passive lockscreen wakes
                 // (no unlock and no foreground app) merge so active evening phone use does not pull bedtime early.
-                val stepsDuringBlip = stepsInWindow(stepPulses, wakeOnStartMs, nextOff.startMs + BLIP_STEP_TAIL_MS)
+                val stepsDuringBlip = stepsInWindow(safeStepPulses, wakeOnStartMs, nextOff.startMs + BLIP_STEP_TAIL_MS)
                 val isAfterMidnightBlip = wakeOnStartMs in midnightStartMs until midnightCutoffMs &&
                     !hasAlarmEvent &&
                     screenOnDurationMs < MIDNIGHT_BLIP_MAX_ON_MS &&
@@ -148,28 +161,94 @@ object SleepInferenceEngine {
                     continue
                 }
 
-                // Rule 3: Post-midnight wake-up confirmation & brief back-to-sleep merge.
-                // Only brief post-midnight interruptions (<= 10m screen-on) can merge back to sleep when
-                // followed by a >=60m screen-off gap in the next 2h (without crossing an active wake) and <15 steps in 45m.
+                // Rule 3: Post-midnight wake-up confirmation, alarm snooze / reschedule merge, and back-to-sleep merge.
                 if (wakeOnStartMs >= midnightStartMs && elapsedSleepMs >= MIN_SLEEP_BLOCK_MS) {
                     val isBriefInterruption = screenOnDurationMs <= BRIEF_WAKE_MAX_ON_MS
                     if (!isBriefInterruption) {
                         break
                     }
+                    // Clamp step confirmation to nextOff.endMs so steps taken AFTER waking from a 20-35m
+                    // snooze never bleed backward and falsely confirm the earlier snoozed alarm.
+                    val stepWindowEndMs = minOf(wakeOnStartMs + STEP_CONFIRM_WINDOW_MS, nextOff.endMs)
+                    val stepsBeforeNextWake = stepsInWindow(
+                        pulses = safeStepPulses,
+                        startMs = wakeOnStartMs,
+                        endMs = stepWindowEndMs,
+                    )
+                    if (stepsBeforeNextWake >= STEP_CONFIRM_THRESHOLD) {
+                        break
+                    }
+
+                    // Rule 3a: Ringing/snoozed alarm or waking briefly to set a later alarm (e.g. +30 min).
+                    // Require either the next wake window to also carry a clock/alarm signal (proving a snooze
+                    // or rescheduled alarm fired) OR a non-unlocked 5-12m auto-snooze gap when step data exists,
+                    // so dismissing an alarm and leaving the phone on the nightstand during a 25m shower never merges.
+                    val minAlarmGap = if (!hasOtherForeground) {
+                        ALARM_ONLY_SNOOZE_MIN_GAP_MS
+                    } else {
+                        ALARM_MIXED_SNOOZE_MIN_GAP_MS
+                    }
+                    val nextWakeHasAlarm = hasAlarmSignalAtWake(rawOffBlocks, idx + 1, sorted)
+                    val isConfirmedFollowUpAlarm = nextWakeHasAlarm &&
+                        nextOffDurationMs in minAlarmGap..ALARM_SNOOZE_MAX_GAP_MS
+                    val isShortUnattendedFinalSnooze = hasStepData &&
+                        !hasUnlockEvent &&
+                        !hasOtherForeground &&
+                        nextOffDurationMs in ALARM_ONLY_SNOOZE_MIN_GAP_MS..ALARM_UNCONFIRMED_FINAL_SNOOZE_MAX_GAP_MS
+                    val maxSnoozeOnMs = if (!hasUnlockEvent && !hasOtherForeground) {
+                        BRIEF_WAKE_MAX_ON_MS // unattended alarm ringing up to 10 min before auto-timeout
+                    } else {
+                        ALARM_SNOOZE_MAX_ON_MS // active unlock/snooze/reschedule up to 5 min
+                    }
+                    val isAlarmSnoozeOrReschedule = screenOnDurationMs <= maxSnoozeOnMs &&
+                        nextOff.closedByEvent &&
+                        (
+                            (isConfirmedFollowUpAlarm && (hasAlarmEvent || !hasOtherForeground)) ||
+                                (hasAlarmEvent && isShortUnattendedFinalSnooze)
+                            )
+                    if (isAlarmSnoozeOrReschedule) {
+                        consumedIndices[idx + 1] = true
+                        currentEndMs = nextOff.endMs
+                        endedClosed = nextOff.closedByEvent
+                        idx++
+                        continue
+                    }
+
+                    // Rule 3b: Repeated OEM lockscreen-only alarm/snooze pulses (when a clock rings on lockscreen
+                    // without emitting ACTIVITY_RESUMED): >=2 consecutive non-unlocked, non-other-app brief wakes
+                    // at snooze cadence (4-15m gaps, <=45m total span) merge until the real wake.
+                    val chainStart = lockscreenChainStartMs ?: wakeOnStartMs
+                    val withinChainSpan = (nextOff.endMs - chainStart) <= REPEATED_LOCKSCREEN_MAX_CHAIN_SPAN_MS
+                    val isLockscreenOnlyPulse = hasStepData &&
+                        withinChainSpan &&
+                        !hasUnlockEvent &&
+                        !hasOtherForeground &&
+                        screenOnDurationMs <= ALARM_SNOOZE_MAX_ON_MS &&
+                        nextOff.closedByEvent &&
+                        nextOffDurationMs in REPEATED_LOCKSCREEN_MIN_GAP_MS..REPEATED_LOCKSCREEN_MAX_GAP_MS
+                    val nextWakeIsAlsoLockscreenOnly = isLockscreenOnlyPulse &&
+                        isPassiveLockscreenWakeAt(rawOffBlocks, idx + 1, sorted, safeStepPulses)
+                    if (isLockscreenOnlyPulse && (inLockscreenAlarmChain || nextWakeIsAlsoLockscreenOnly)) {
+                        inLockscreenAlarmChain = true
+                        if (lockscreenChainStartMs == null) lockscreenChainStartMs = wakeOnStartMs
+                        consumedIndices[idx + 1] = true
+                        currentEndMs = nextOff.endMs
+                        endedClosed = nextOff.closedByEvent
+                        idx++
+                        continue
+                    }
+                    inLockscreenAlarmChain = false
+                    lockscreenChainStartMs = null
+
+                    // Rule 3c: General brief unlock followed by >=60m screen-off gap in the next 2h with <15 steps.
                     val hasLongGapAhead = hasScreenOffGapAtLeast(
                         blocks = rawOffBlocks,
                         fromIndex = idx + 1,
                         windowEndMs = wakeOnStartMs + LOOKAHEAD_WINDOW_MS,
                         minGapMs = BACK_TO_SLEEP_GAP_MS,
-                        stepPulses = stepPulses,
+                        stepPulses = safeStepPulses,
                     )
-                    val stepsAfterWake = stepsInWindow(
-                        pulses = stepPulses,
-                        startMs = wakeOnStartMs,
-                        endMs = wakeOnStartMs + STEP_CONFIRM_WINDOW_MS,
-                    )
-                    val confirmedWake = !hasLongGapAhead || stepsAfterWake >= STEP_CONFIRM_THRESHOLD
-                    if (confirmedWake) {
+                    if (!hasLongGapAhead) {
                         break
                     } else {
                         consumedIndices[idx + 1] = true
@@ -347,6 +426,43 @@ object SleepInferenceEngine {
         }
         merged.add(current)
         return merged
+    }
+
+    private fun hasAlarmSignalAtWake(
+        blocks: List<OffBlock>,
+        blockIndex: Int,
+        sortedEvents: List<UsageSignal>,
+    ): Boolean {
+        if (blockIndex !in blocks.indices) return false
+        val wakeStartMs = blocks[blockIndex].endMs
+        val wakeEndMs = blocks.getOrNull(blockIndex + 1)?.startMs ?: (wakeStartMs + ALARM_SNOOZE_MAX_ON_MS)
+        val windowEndMs = minOf(wakeEndMs, wakeStartMs + ALARM_SNOOZE_MAX_ON_MS)
+        return sortedEvents.any {
+            it.timestampMs in wakeStartMs..windowEndMs &&
+                (it.type == UsageSignalType.CLOCK_OR_ALARM_FOREGROUND || isAlarmOrClockPackage(it.packageName))
+        }
+    }
+
+    private fun isPassiveLockscreenWakeAt(
+        blocks: List<OffBlock>,
+        blockIndex: Int,
+        sortedEvents: List<UsageSignal>,
+        stepPulses: List<StepPulse>,
+    ): Boolean {
+        if (blockIndex !in 0 until blocks.lastIndex) return false
+        val wakeStartMs = blocks[blockIndex].endMs
+        val nextOff = blocks[blockIndex + 1]
+        if (!nextOff.closedByEvent) return false
+        val nextOffDurationMs = (nextOff.endMs - nextOff.startMs).coerceAtLeast(0L)
+        if (nextOffDurationMs !in REPEATED_LOCKSCREEN_MIN_GAP_MS..REPEATED_LOCKSCREEN_MAX_GAP_MS) return false
+        val onDurationMs = (nextOff.startMs - wakeStartMs).coerceAtLeast(0L)
+        if (onDurationMs > ALARM_SNOOZE_MAX_ON_MS) return false
+        val windowEvents = sortedEvents.filter { it.timestampMs in wakeStartMs..nextOff.startMs }
+        val hasUnlock = windowEvents.any { it.type == UsageSignalType.KEYGUARD_HIDDEN }
+        val hasOtherFg = windowEvents.any { it.type == UsageSignalType.OTHER_FOREGROUND }
+        if (hasUnlock || hasOtherFg) return false
+        val stepCheckEnd = minOf(wakeStartMs + STEP_CONFIRM_WINDOW_MS, nextOff.endMs)
+        return stepsInWindow(stepPulses, wakeStartMs, stepCheckEnd) < STEP_CONFIRM_THRESHOLD
     }
 
     private fun hasScreenOffGapAtLeast(

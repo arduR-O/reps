@@ -1,5 +1,6 @@
 package com.cutstepssync.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,6 +76,7 @@ import com.cutstepssync.ui.components.SleepBarEntry
 import com.cutstepssync.ui.components.SleepDurationBarChart
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.theme.RepsColors
+import com.cutstepssync.ui.theme.RepsIcons
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -87,9 +91,11 @@ fun SleepTrackerScreen(
     fallAsleepOffsetMinutes: Int,
     sleepTargetHours: Double = 7.5,
     onBack: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
     onEnableUsageAccess: () -> Unit,
     onSelectFallAsleepOffset: (Int) -> Unit,
     onSelectSleepTargetHours: (Double) -> Unit = {},
+    onRecalculateAutoSleep: (() -> Unit)? = null,
     onSaveManualSleep: (date: String, hours: Double, startMinutes: Int?, endMinutes: Int?) -> Unit,
     onClearSleep: (date: String, reRunAuto: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
@@ -136,7 +142,7 @@ fun SleepTrackerScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(RepsColors.Canvas),
+            .background(RepsColors.ScreenBackground),
     ) {
         Row(
             modifier = Modifier
@@ -251,9 +257,25 @@ fun SleepTrackerScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = RepsColors.TextPrimary,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         FlatFilterChip(label = "14 Days", selected = rangeDays == 14, onClick = { rangeDays = 14 })
                         FlatFilterChip(label = "30 Days", selected = rangeDays == 30, onClick = { rangeDays = 30 })
+                        if (chartEntries.isNotEmpty()) {
+                            IconButton(
+                                onClick = { showFullscreenChart = true },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    imageVector = RepsIcons.OpenInFull,
+                                    contentDescription = "Expand sleep chart",
+                                    tint = RepsColors.TextSecondary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -267,7 +289,7 @@ fun SleepTrackerScreen(
                             editingDateAdjustable = false
                         }
                     },
-                    onExpand = if (chartEntries.isNotEmpty()) ({ showFullscreenChart = true }) else null,
+                    onExpand = null,
                 )
             }
 
@@ -324,8 +346,20 @@ fun SleepTrackerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                val hrs = rec.sleepHours ?: 0.0
+                                val statusDotColor = when {
+                                    hrs >= sleepTargetHours -> RepsColors.Gain
+                                    hrs >= sleepTargetHours - 0.5 -> RepsColors.ChartBlue
+                                    else -> RepsColors.Alert.copy(alpha = 0.85f)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(statusDotColor),
+                                )
                                 TabularText(
-                                    text = String.format(Locale.US, "%.1f h", rec.sleepHours ?: 0.0),
+                                    text = String.format(Locale.US, "%.1f h", hrs),
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = RepsColors.TextPrimary,
                                 )
@@ -362,12 +396,19 @@ fun SleepTrackerScreen(
                 }
             }
 
-            // Collapsible Sleep Settings card (target & offset stay 1 tap away without cluttering nightly view)
+            // Sleep Settings link card (navigates to Settings single source of truth; falls back inline if standalone)
             FlatCard(contentPadding = PaddingValues(0.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { expandSleepSettings = !expandSleepSettings }
+                        .heightIn(min = 52.dp)
+                        .clickable {
+                            if (onOpenSettings != null) {
+                                onOpenSettings()
+                            } else {
+                                expandSleepSettings = !expandSleepSettings
+                            }
+                        }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -381,18 +422,24 @@ fun SleepTrackerScreen(
                         )
                     }
                     Icon(
-                        imageVector = if (expandSleepSettings) {
+                        imageVector = if (onOpenSettings == null && expandSleepSettings) {
                             Icons.Rounded.KeyboardArrowDown
                         } else {
                             Icons.AutoMirrored.Rounded.KeyboardArrowRight
                         },
-                        contentDescription = if (expandSleepSettings) "Collapse sleep settings" else "Expand sleep settings",
+                        contentDescription = if (onOpenSettings != null) {
+                            "Open sleep settings"
+                        } else if (expandSleepSettings) {
+                            "Collapse sleep settings"
+                        } else {
+                            "Expand sleep settings"
+                        },
                         tint = RepsColors.TextSecondary,
                         modifier = Modifier.size(20.dp),
                     )
                 }
 
-                if (expandSleepSettings) {
+                if (onOpenSettings == null && expandSleepSettings) {
                     var showCustomTargetDialog by remember { mutableStateOf(false) }
                     var showCustomOffsetDialog by remember { mutableStateOf(false) }
                     val targetPresets = listOf(7.0, 7.5, 8.0)
@@ -465,6 +512,23 @@ fun SleepTrackerScreen(
                                     modifier = Modifier.weight(1f),
                                     horizontalPadding = 4.dp,
                                 )
+                            }
+                            if (hasUsageAccess && onRecalculateAutoSleep != null) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                OutlinedButton(
+                                    onClick = onRecalculateAutoSleep,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp),
+                                ) {
+                                    Text(
+                                        text = "Re-scan Auto-Sleep (Past 7 Days)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = RepsColors.Accent,
+                                    )
+                                }
                             }
                         }
                     }
@@ -666,14 +730,21 @@ fun SleepTrackerScreen(
 @Composable
 fun SleepSourceTag(source: String, modifier: Modifier = Modifier) {
     val isAuto = source == "AUTO"
-    // Uniform fixed min-width badge column keeps Nightly Log durations aligned cleanly across AUTO and MANUAL rows
+    // Exact fixed width column keeps Nightly Log durations aligned vertically across Auto and Manual rows
     Box(
         modifier = modifier
-            .widthIn(min = 62.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(RepsColors.Canvas)
-            .border(1.dp, RepsColors.Border, RoundedCornerShape(4.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .width(60.dp)
+            .then(
+                if (isAuto) {
+                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(RepsColors.SurfaceRaised)
+                        .border(1.dp, RepsColors.BorderStrong, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -763,7 +834,7 @@ private fun SleepEditDialog(
                 ) {
                     IconButton(
                         onClick = { selectedDate = selectedDate.minusDays(1) },
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
@@ -802,7 +873,15 @@ private fun SleepEditDialog(
                 LabeledNumericBox(
                     label = "Duration (hours)",
                     value = hoursText,
-                    onValueChange = { hoursText = it },
+                    onValueChange = { next ->
+                        hoursText = next
+                        val h = next.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.1..24.0 }
+                        val b = SleepInferenceEngine.parseMinutesOfDay(bedText)
+                        if (h != null && b != null) {
+                            val updatedWake = (b + (h * 60.0).roundToInt()) % (24 * 60)
+                            wakeText = SleepInferenceEngine.formatMinutesOfDay(updatedWake)
+                        }
+                    },
                     isError = hoursText.isNotBlank() && parsedHours == null,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
