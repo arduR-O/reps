@@ -99,7 +99,7 @@ class StepsSyncCoordinator(
             )
             SyncOutcome(
                 succeeded = succeeded,
-                retryable = !succeeded && (yesterdayResult.httpCode >= 500 || todayResult.httpCode >= 500),
+                retryable = !succeeded && (yesterdayResult.isRetryable || todayResult.isRetryable),
                 snapshot = snapshot,
                 responseSummary = summary,
                 timestampMs = finishedMs,

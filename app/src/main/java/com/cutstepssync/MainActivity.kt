@@ -328,6 +328,7 @@ private fun RepsAppContainer(
             }
         },
         onFinishWorkout = vm::finishWorkoutAndSync,
+        onShowMessage = vm::showBannerMessage,
         onSaveBodyMetric = { metric, sleepEdited -> vm.saveBodyMetric(metric, sleepEdited) },
         onUpdateBodyCheckIn = { date, weight, waist, weightTimeMin ->
             val previous = bodyMetrics.firstOrNull { it.date == date }
@@ -478,6 +479,7 @@ fun RepsNavShell(
     onUpdateSet: (WorkoutSetEntity) -> Unit,
     onDeleteSetWithUndo: (WorkoutSetEntity) -> Unit,
     onFinishWorkout: (LocalDate, Boolean) -> Unit,
+    onShowMessage: (String) -> Unit = {},
     onSaveBodyMetric: (BodyMetricEntity, Boolean) -> Unit,
     onUpdateBodyCheckIn: (String, Double?, Double?, Int?) -> Unit = { date, w, wa, wt ->
         onSaveBodyMetric(BodyMetricEntity(date = date, weightKg = w, waistCm = wa, weightTimeMinutes = wt), false)
@@ -698,6 +700,7 @@ fun RepsNavShell(
                                 launchSingleTop = true
                             }
                         },
+                        onShowMessage = onShowMessage,
                         onFinishWorkout = onFinishWorkout,
                     )
                 }
@@ -768,6 +771,7 @@ fun RepsNavShell(
                                 launchSingleTop = true
                             }
                         },
+                        onShowMessage = onShowMessage,
                         onFinishWorkout = onFinishWorkout,
                     )
                 }
@@ -777,6 +781,7 @@ fun RepsNavShell(
                         today = uiState.today,
                         allSets = allSets,
                         selectedDate = uiState.selectedDate,
+                        activeTemplateNameByDate = uiState.activeTemplateNameByDate,
                         onOpenInLog = { date ->
                             navController.navigate(RepsRoutes.logDate(date)) {
                                 launchSingleTop = true
@@ -793,6 +798,7 @@ fun RepsNavShell(
                                 launchSingleTop = true
                             }
                         },
+                        onShowMessage = onShowMessage,
                     )
                 }
 

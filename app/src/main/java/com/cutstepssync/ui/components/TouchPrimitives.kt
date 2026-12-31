@@ -5,7 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,10 +24,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -40,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -63,11 +64,15 @@ import com.cutstepssync.ui.theme.RepsIcons
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
+private const val SWAP_COOLDOWN_MS = 100L
+private const val FORWARD_CENTER_THRESHOLD = 0.42f
+private const val BACKWARD_CENTER_THRESHOLD = 0.58f
+
 /**
  * Vertical drag-to-reorder controller for [LazyColumn]s (Template Builder, Day Queue Manager,
- * and Templates List). Tracks item pixel translation in window coordinates (immune to
- * graphicsLayer / layout-swap coordinate shifts), swaps live across neighbor centers, fires
- * haptic ticks, and auto-scrolls when dragging near the viewport edges.
+ * and Templates List). Tracks pointer deltas in the stationary parent [LazyColumn]'s coordinate
+ * space (immune to child graphicsLayer / layout-swap coordinate spikes), steps strictly one
+ * neighbor at a time across center hysteresis with a swap cooldown, and auto-scrolls near edges.
  */
 @Stable
 class VerticalReorderState(
@@ -77,6 +82,7 @@ class VerticalReorderState(
     private val haptic: HapticFeedback,
     private val autoScrollEdgePx: Float,
     private val maxScrollStepPx: Float,
+    private val hitSlopPx: Float,
 ) {
     var draggingKey by mutableStateOf<Any?>(null)
         private set
@@ -85,25 +91,56 @@ class VerticalReorderState(
     internal var autoScrollVelocity by mutableFloatStateOf(0f)
         private set
 
-    // Prevent firing duplicate swaps for the same item before LazyColumn finishes laying out the swap.
+    internal var containerCoords: LayoutCoordinates? = null
+    private val handleCoordsByKey = LinkedHashMap<Any, LayoutCoordinates>()
+
+    // Prevent firing duplicate swaps before LazyColumn lays out the swap, or cascading 2+ items on one twitch.
     private var pendingSwapFromIndex: Int = -1
     private var pendingSwapTargetKey: Any? = null
+    private var lastSwapUptimeMs: Long = Long.MIN_VALUE
+    private var latestEventUptimeMs: Long = 0L
 
     val isDragging: Boolean get() = draggingKey != null
 
-    fun startDrag(key: Any) {
+    internal fun registerHandleBounds(key: Any, handleCoords: LayoutCoordinates) {
+        if (isDragging) return
+        handleCoordsByKey[key] = handleCoords
+    }
+
+    internal fun unregisterHandleBounds(key: Any) {
+        handleCoordsByKey.remove(key)
+    }
+
+    internal fun findHandleAt(positionInContainer: Offset): Any? {
+        val parent = containerCoords?.takeIf { it.isAttached } ?: return null
+        for ((key, coords) in handleCoordsByKey) {
+            if (!coords.isAttached) continue
+            val rect = parent.localBoundingBoxOf(coords, clipBounds = false)
+            if (positionInContainer.x in (rect.left - hitSlopPx)..(rect.right + hitSlopPx) &&
+                positionInContainer.y in (rect.top - hitSlopPx)..(rect.bottom + hitSlopPx)
+            ) {
+                return key
+            }
+        }
+        return null
+    }
+
+    fun startDrag(key: Any, uptimeMs: Long = 0L) {
         draggingKey = key
         draggingOffsetY = 0f
         autoScrollVelocity = 0f
         pendingSwapFromIndex = -1
         pendingSwapTargetKey = null
+        lastSwapUptimeMs = Long.MIN_VALUE
+        latestEventUptimeMs = uptimeMs
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
-    fun dragBy(deltaY: Float) {
+    fun dragBy(deltaY: Float, uptimeMs: Long = latestEventUptimeMs + 16L) {
         val activeKey = draggingKey ?: return
+        latestEventUptimeMs = uptimeMs
         draggingOffsetY += deltaY
-        checkSwapAndScroll(activeKey)
+        checkSwapAndScroll(activeKey, uptimeMs)
     }
 
     fun endDrag() {
@@ -116,6 +153,7 @@ class VerticalReorderState(
         autoScrollVelocity = 0f
         pendingSwapFromIndex = -1
         pendingSwapTargetKey = null
+        lastSwapUptimeMs = Long.MIN_VALUE
         if (wasDragging) {
             onDragEndCallback()
         }
@@ -124,12 +162,13 @@ class VerticalReorderState(
     internal fun onAutoScrolled(consumedPx: Float) {
         val activeKey = draggingKey ?: return
         if (consumedPx != 0f) {
+            latestEventUptimeMs += 16L
             draggingOffsetY += consumedPx
-            checkSwapAndScroll(activeKey)
+            checkSwapAndScroll(activeKey, latestEventUptimeMs)
         }
     }
 
-    private fun checkSwapAndScroll(activeKey: Any) {
+    private fun checkSwapAndScroll(activeKey: Any, uptimeMs: Long) {
         val layoutInfo = lazyListState.layoutInfo
         val visible = layoutInfo.visibleItemsInfo
         val current = visible.firstOrNull { it.key == activeKey } ?: return
@@ -157,34 +196,33 @@ class VerticalReorderState(
             else -> 0f
         }
 
-        val target: LazyListItemInfo? = if (draggingOffsetY > 0f) {
-            visible
-                .filter { it.index > current.index }
-                .lastOrNull { draggedBottom > it.offset + it.size * 0.45f }
+        if (pendingSwapFromIndex != -1) return
+        if (lastSwapUptimeMs != Long.MIN_VALUE && uptimeMs - lastSwapUptimeMs < SWAP_COOLDOWN_MS) return
+
+        // Step strictly one immediate neighbor at a time using center-crossing hysteresis.
+        val neighbor: LazyListItemInfo? = if (draggingOffsetY > 0f) {
+            visible.firstOrNull { it.index == current.index + 1 }
+                ?.takeIf { draggedCenter > it.offset + it.size * FORWARD_CENTER_THRESHOLD }
         } else if (draggingOffsetY < 0f) {
-            visible
-                .filter { it.index < current.index }
-                .firstOrNull { draggedTop < it.offset + it.size * 0.55f }
+            visible.firstOrNull { it.index == current.index - 1 }
+                ?.takeIf { draggedCenter < it.offset + it.size * BACKWARD_CENTER_THRESHOLD }
         } else {
             null
         }
 
-        if (target != null && target.key != activeKey) {
-            if (current.index == pendingSwapFromIndex && target.key == pendingSwapTargetKey) {
-                return
-            }
+        if (neighbor != null && neighbor.key != activeKey) {
             val firstIdx = lazyListState.firstVisibleItemIndex
             val firstOffset = lazyListState.firstVisibleItemScrollOffset
-            val offsetDelta = if (target.index > current.index) {
-                (target.offset + target.size - current.size - current.offset).toFloat()
+            val offsetDelta = if (neighbor.index > current.index) {
+                (neighbor.offset + neighbor.size - current.size - current.offset).toFloat()
             } else {
-                (target.offset - current.offset).toFloat()
+                (neighbor.offset - current.offset).toFloat()
             }
             pendingSwapFromIndex = current.index
-            pendingSwapTargetKey = target.key
-            onMove(activeKey, target.key)
-            // Keep scroll anchor stable when swapping with index 0 in a LazyColumn.
-            if (current.index == firstIdx || target.index == firstIdx) {
+            pendingSwapTargetKey = neighbor.key
+            lastSwapUptimeMs = uptimeMs
+            onMove(activeKey, neighbor.key)
+            if (current.index == firstIdx || neighbor.index == firstIdx) {
                 lazyListState.requestScrollToItem(firstIdx, firstOffset)
             }
             draggingOffsetY -= offsetDelta
@@ -209,8 +247,9 @@ fun rememberVerticalReorderState(
             onMove = { f, t -> currentOnMove(f, t) },
             onDragEndCallback = { currentOnDragEnd() },
             haptic = haptic,
-            autoScrollEdgePx = with(density) { 64.dp.toPx() },
-            maxScrollStepPx = with(density) { 14.dp.toPx() },
+            autoScrollEdgePx = with(density) { 56.dp.toPx() },
+            maxScrollStepPx = with(density) { 10.dp.toPx() },
+            hitSlopPx = with(density) { 6.dp.toPx() },
         )
     }
 
@@ -227,6 +266,40 @@ fun rememberVerticalReorderState(
 
     return state
 }
+
+/**
+ * Attach to the stationary [LazyColumn] holding [DragHandleButton] items so drag pointer deltas
+ * are measured in unmoving container coordinates with zero post-swap coordinate feedback spikes.
+ */
+fun Modifier.verticalReorderContainer(state: VerticalReorderState): Modifier = this
+    .onGloballyPositioned { state.containerCoords = it }
+    .pointerInput(state) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val hitKey = state.findHandleAt(down.position) ?: return@awaitEachGesture
+            down.consume()
+            var lastY = down.position.y
+            state.startDrag(hitKey, down.uptimeMillis)
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                        change.consume()
+                        break
+                    }
+                    val dy = change.position.y - lastY
+                    lastY = change.position.y
+                    change.consume()
+                    if (dy != 0f) {
+                        state.dragBy(dy, change.uptimeMillis)
+                    }
+                }
+            } finally {
+                state.endDrag()
+            }
+        }
+    }
 
 /** Visual translation + subtle lift for an item participating in [VerticalReorderState]. */
 fun Modifier.verticalReorderItem(
@@ -245,8 +318,8 @@ fun Modifier.verticalReorderItem(
 
 /**
  * Immediate touch drag handle (zero long-press delay) for vertical reorder lists.
- * Tracks finger movement in window coordinates so graphicsLayer translation and LazyColumn
- * item swaps never create coordinate-frame jitter or feedback loops.
+ * Registers its stationary container bounds so [verticalReorderContainer] on the parent
+ * [LazyColumn] drives drag tracking with zero child-swap coordinate spikes.
  */
 @Composable
 fun DragHandleButton(
@@ -256,7 +329,9 @@ fun DragHandleButton(
     modifier: Modifier = Modifier,
 ) {
     val isDragging = state.draggingKey == itemKey
-    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    DisposableEffect(state, itemKey) {
+        onDispose { state.unregisterHandleBounds(itemKey) }
+    }
 
     Box(
         modifier = modifier
@@ -264,45 +339,8 @@ fun DragHandleButton(
             .semantics(mergeDescendants = true) {
                 this.contentDescription = contentDescription
             }
-            .onGloballyPositioned { coordinates = it }
-            .pointerInput(itemKey, state) {
-                awaitEachGesture {
-                    // Capture on Initial pass so ModalBottomSheet, LazyColumn, and parent combinedClickable
-                    // never steal immediate 0ms drags started on the dedicated 48.dp grip handle.
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    down.consume()
-                    val startCoords = coordinates
-                    var lastWindowY = if (startCoords != null && startCoords.isAttached) {
-                        startCoords.localToWindow(down.position).y
-                    } else {
-                        down.position.y
-                    }
-                    state.startDrag(itemKey)
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
-                                change.consume()
-                                break
-                            }
-                            val curCoords = coordinates
-                            val nowWindowY = if (curCoords != null && curCoords.isAttached) {
-                                curCoords.localToWindow(change.position).y
-                            } else {
-                                change.position.y
-                            }
-                            val deltaY = nowWindowY - lastWindowY
-                            lastWindowY = nowWindowY
-                            change.consume()
-                            if (deltaY != 0f) {
-                                state.dragBy(deltaY)
-                            }
-                        }
-                    } finally {
-                        state.endDrag()
-                    }
-                }
+            .onGloballyPositioned { coords ->
+                state.registerHandleBounds(itemKey, coords)
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -315,11 +353,16 @@ fun DragHandleButton(
     }
 }
 
+internal data class HorizontalPillRegistration(
+    val coords: LayoutCoordinates,
+    val onTap: () -> Unit,
+    val onOpenMenu: () -> Unit,
+)
+
 /**
  * Horizontal long-press drag-to-reorder controller for the Log screen's exercise queue strip.
- * Supports BOTH:
- *  - Long-press + slide horizontally -> live drag-and-drop reorder across the strip
- *  - Long-press + lift (without sliding past touch slop) -> opens contextual options sheet
+ * Tracks pointer deltas in the stationary parent [LazyRow]'s coordinate space (zero swap jumps)
+ * and steps strictly one neighbor at a time with center-crossing hysteresis + cooldown.
  */
 @Stable
 class HorizontalReorderState(
@@ -335,26 +378,67 @@ class HorizontalReorderState(
         private set
     internal var autoScrollVelocity by mutableFloatStateOf(0f)
         private set
+
+    internal var containerCoords: LayoutCoordinates? = null
+    private val itemRegistrations = LinkedHashMap<Any, HorizontalPillRegistration>()
+
     private var swappedSinceStart = false
     private var pendingSwapFromIndex: Int = -1
     private var pendingSwapTargetKey: Any? = null
+    private var lastSwapUptimeMs: Long = Long.MIN_VALUE
+    private var latestEventUptimeMs: Long = 0L
 
     val isDragging: Boolean get() = draggingKey != null
 
-    fun startDrag(key: Any) {
+    internal fun registerItem(
+        key: Any,
+        itemCoords: LayoutCoordinates,
+        onTap: () -> Unit,
+        onOpenMenu: () -> Unit,
+    ) {
+        if (isDragging) return
+        itemRegistrations[key] = HorizontalPillRegistration(
+            coords = itemCoords,
+            onTap = onTap,
+            onOpenMenu = onOpenMenu,
+        )
+    }
+
+    internal fun unregisterItem(key: Any) {
+        itemRegistrations.remove(key)
+    }
+
+    internal fun findItemAt(positionInContainer: Offset): Pair<Any, HorizontalPillRegistration>? {
+        val parent = containerCoords?.takeIf { it.isAttached } ?: return null
+        for ((key, reg) in itemRegistrations) {
+            if (!reg.coords.isAttached) continue
+            val rect = parent.localBoundingBoxOf(reg.coords, clipBounds = false)
+            if (positionInContainer.x in rect.left..rect.right &&
+                positionInContainer.y in rect.top..rect.bottom
+            ) {
+                return key to reg
+            }
+        }
+        return null
+    }
+
+    fun startDrag(key: Any, uptimeMs: Long = 0L) {
         draggingKey = key
         draggingOffsetX = 0f
         autoScrollVelocity = 0f
         swappedSinceStart = false
         pendingSwapFromIndex = -1
         pendingSwapTargetKey = null
+        lastSwapUptimeMs = Long.MIN_VALUE
+        latestEventUptimeMs = uptimeMs
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
-    fun dragBy(deltaX: Float) {
+    fun dragBy(deltaX: Float, uptimeMs: Long = latestEventUptimeMs + 16L) {
         val activeKey = draggingKey ?: return
+        latestEventUptimeMs = uptimeMs
         draggingOffsetX += deltaX
-        checkSwapAndScroll(activeKey)
+        checkSwapAndScroll(activeKey, uptimeMs)
     }
 
     /** Returns `true` if a swap occurred during the gesture. */
@@ -369,18 +453,20 @@ class HorizontalReorderState(
         swappedSinceStart = false
         pendingSwapFromIndex = -1
         pendingSwapTargetKey = null
+        lastSwapUptimeMs = Long.MIN_VALUE
         return didSwap
     }
 
     internal fun onAutoScrolled(consumedPx: Float) {
         val activeKey = draggingKey ?: return
         if (consumedPx != 0f) {
+            latestEventUptimeMs += 16L
             draggingOffsetX += consumedPx
-            checkSwapAndScroll(activeKey)
+            checkSwapAndScroll(activeKey, latestEventUptimeMs)
         }
     }
 
-    private fun checkSwapAndScroll(activeKey: Any) {
+    private fun checkSwapAndScroll(activeKey: Any, uptimeMs: Long) {
         val layoutInfo = lazyListState.layoutInfo
         val visible = layoutInfo.visibleItemsInfo
         val current = visible.firstOrNull { it.key == activeKey } ?: return
@@ -408,33 +494,33 @@ class HorizontalReorderState(
             else -> 0f
         }
 
-        val target: LazyListItemInfo? = if (draggingOffsetX > 0f) {
-            visible
-                .filter { it.index > current.index }
-                .lastOrNull { draggedCenter > it.offset + it.size / 2f }
+        if (pendingSwapFromIndex != -1) return
+        if (lastSwapUptimeMs != Long.MIN_VALUE && uptimeMs - lastSwapUptimeMs < SWAP_COOLDOWN_MS) return
+
+        // Step strictly one immediate neighbor at a time using center-crossing hysteresis.
+        val neighbor: LazyListItemInfo? = if (draggingOffsetX > 0f) {
+            visible.firstOrNull { it.index == current.index + 1 }
+                ?.takeIf { draggedCenter > it.offset + it.size * FORWARD_CENTER_THRESHOLD }
         } else if (draggingOffsetX < 0f) {
-            visible
-                .filter { it.index < current.index }
-                .firstOrNull { draggedCenter < it.offset + it.size / 2f }
+            visible.firstOrNull { it.index == current.index - 1 }
+                ?.takeIf { draggedCenter < it.offset + it.size * BACKWARD_CENTER_THRESHOLD }
         } else {
             null
         }
 
-        if (target != null && target.key != activeKey) {
-            if (current.index == pendingSwapFromIndex && target.key == pendingSwapTargetKey) {
-                return
-            }
+        if (neighbor != null && neighbor.key != activeKey) {
             val firstIdx = lazyListState.firstVisibleItemIndex
             val firstOffset = lazyListState.firstVisibleItemScrollOffset
-            val offsetDelta = if (target.index > current.index) {
-                (target.offset + target.size - current.size - current.offset).toFloat()
+            val offsetDelta = if (neighbor.index > current.index) {
+                (neighbor.offset + neighbor.size - current.size - current.offset).toFloat()
             } else {
-                (target.offset - current.offset).toFloat()
+                (neighbor.offset - current.offset).toFloat()
             }
             pendingSwapFromIndex = current.index
-            pendingSwapTargetKey = target.key
-            onMove(activeKey, target.key)
-            if (current.index == firstIdx || target.index == firstIdx) {
+            pendingSwapTargetKey = neighbor.key
+            lastSwapUptimeMs = uptimeMs
+            onMove(activeKey, neighbor.key)
+            if (current.index == firstIdx || neighbor.index == firstIdx) {
                 lazyListState.requestScrollToItem(firstIdx, firstOffset)
             }
             draggingOffsetX -= offsetDelta
@@ -457,8 +543,8 @@ fun rememberHorizontalReorderState(
             lazyListState = lazyListState,
             onMove = { f, t -> currentOnMove(f, t) },
             haptic = haptic,
-            autoScrollEdgePx = with(density) { 48.dp.toPx() },
-            maxScrollStepPx = with(density) { 12.dp.toPx() },
+            autoScrollEdgePx = with(density) { 44.dp.toPx() },
+            maxScrollStepPx = with(density) { 9.dp.toPx() },
         )
     }
 
@@ -477,66 +563,43 @@ fun rememberHorizontalReorderState(
 }
 
 /**
- * Unified touch controller for horizontal queue pills:
- *  - Tap -> [onTap]
- *  - Horizontal swipe before long-press -> passes through cleanly to parent [LazyRow] scroll
- *  - Long-press + slide horizontally -> live drag-and-drop reorder in [HorizontalReorderState]
- *  - Long-press + lift (without sliding past touch slop) -> [onOpenMenu]
- *
- * Handling tap, long-press menu, and drag inside one gesture scope guarantees tap NEVER
- * double-fires when lifting after a long-press or drag-reorder.
+ * Attach to the stationary [LazyRow] holding [horizontalLongPressDragOrMenu] pills so long-press
+ * drags track finger movement in unmoving container coordinates without post-swap jumps.
  */
 @Composable
-fun Modifier.horizontalLongPressDragOrMenu(
-    state: HorizontalReorderState,
-    key: Any,
-    onTap: () -> Unit,
-    onOpenMenu: () -> Unit,
-): Modifier {
-    val isDragging = state.draggingKey == key
+fun Modifier.horizontalReorderContainer(state: HorizontalReorderState): Modifier {
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val longPressTimeoutMs = LocalViewConfiguration.current.longPressTimeoutMillis
-    val currentOnTap by rememberUpdatedState(onTap)
-    val currentOnOpenMenu by rememberUpdatedState(onOpenMenu)
-    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     return this
-        .zIndex(if (isDragging) 2f else 0f)
-        .graphicsLayer {
-            translationX = if (isDragging) state.draggingOffsetX else 0f
-            scaleX = if (isDragging) 1.04f else 1f
-            scaleY = if (isDragging) 1.04f else 1f
-        }
-        .onGloballyPositioned { coordinates = it }
-        .pointerInput(key, state, touchSlop, longPressTimeoutMs) {
+        .onGloballyPositioned { state.containerCoords = it }
+        .pointerInput(state, touchSlop, longPressTimeoutMs) {
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                val hit = state.findItemAt(down.position) ?: return@awaitEachGesture
+                val (key, reg) = hit
                 val downPos = down.position
                 var liftedBeforeLongPress = false
                 var movedPastSlopBeforeLongPress = false
                 var latestPos = downPos
+                var latestUptime = down.uptimeMillis
 
-                // Wait for longPressTimeoutMs: lift = tap, drag past slop = yield to LazyRow scroll, timeout = long-press!
                 val finishedEarly = withTimeoutOrNull(longPressTimeoutMs) {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Main)
                         val change = event.changes.firstOrNull { it.id == down.id }
-                        if (change == null) {
-                            movedPastSlopBeforeLongPress = true
-                            break
-                        }
-                        if (change.isConsumed) {
+                        if (change == null || change.isConsumed) {
                             movedPastSlopBeforeLongPress = true
                             break
                         }
                         latestPos = change.position
+                        latestUptime = change.uptimeMillis
                         if (change.changedToUpIgnoreConsumed() || !change.pressed) {
                             change.consume()
                             liftedBeforeLongPress = true
                             break
                         }
-                        val travel = (change.position - downPos).getDistance()
-                        if (travel > touchSlop) {
+                        if ((change.position - downPos).getDistance() > touchSlop) {
                             movedPastSlopBeforeLongPress = true
                             break
                         }
@@ -546,52 +609,78 @@ fun Modifier.horizontalLongPressDragOrMenu(
 
                 if (finishedEarly != null) {
                     if (liftedBeforeLongPress && !movedPastSlopBeforeLongPress) {
-                        currentOnTap()
+                        reg.onTap()
                     }
                     return@awaitEachGesture
                 }
 
-                // Long-press timeout elapsed while finger stayed still -> enter drag/menu mode
-                val startCoords = coordinates
-                var lastWindow = if (startCoords != null && startCoords.isAttached) {
-                    startCoords.localToWindow(latestPos)
-                } else {
-                    latestPos
-                }
+                var lastX = latestPos.x
+                var lastY = latestPos.y
                 var totalDragPx = 0f
-                state.startDrag(key)
+                state.startDrag(key, latestUptime)
                 var completedNormally = false
                 try {
                     while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (change.changedToUpIgnoreConsumed() || !change.pressed) {
                             change.consume()
                             completedNormally = true
                             break
                         }
-                        val curCoords = coordinates
-                        val nowWindow = if (curCoords != null && curCoords.isAttached) {
-                            curCoords.localToWindow(change.position)
-                        } else {
-                            change.position
-                        }
-                        val dx = nowWindow.x - lastWindow.x
-                        val dy = nowWindow.y - lastWindow.y
-                        lastWindow = nowWindow
+                        val dx = change.position.x - lastX
+                        val dy = change.position.y - lastY
+                        lastX = change.position.x
+                        lastY = change.position.y
                         change.consume()
                         totalDragPx += abs(dx) + abs(dy)
                         if (dx != 0f) {
-                            state.dragBy(dx)
+                            state.dragBy(dx, change.uptimeMillis)
                         }
                     }
                 } finally {
                     val didSwap = state.endDrag()
                     if (completedNormally && !didSwap && totalDragPx < touchSlop * 1.5f) {
-                        currentOnOpenMenu()
+                        reg.onOpenMenu()
                     }
                 }
             }
+        }
+}
+
+/**
+ * Registers a pill with [horizontalReorderContainer] on the parent [LazyRow] and applies visual
+ * drag translation + lift.
+ */
+@Composable
+fun Modifier.horizontalLongPressDragOrMenu(
+    state: HorizontalReorderState,
+    key: Any,
+    onTap: () -> Unit,
+    onOpenMenu: () -> Unit,
+): Modifier {
+    val isDragging = state.draggingKey == key
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnOpenMenu by rememberUpdatedState(onOpenMenu)
+
+    DisposableEffect(state, key) {
+        onDispose { state.unregisterItem(key) }
+    }
+
+    return this
+        .zIndex(if (isDragging) 2f else 0f)
+        .graphicsLayer {
+            translationX = if (isDragging) state.draggingOffsetX else 0f
+            scaleX = if (isDragging) 1.04f else 1f
+            scaleY = if (isDragging) 1.04f else 1f
+        }
+        .onGloballyPositioned { coords ->
+            state.registerItem(
+                key = key,
+                itemCoords = coords,
+                onTap = { currentOnTap() },
+                onOpenMenu = { currentOnOpenMenu() },
+            )
         }
 }
 

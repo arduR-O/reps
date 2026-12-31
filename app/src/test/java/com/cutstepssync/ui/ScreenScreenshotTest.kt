@@ -46,6 +46,7 @@ import com.cutstepssync.data.db.WorkoutSetEntity
 import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.data.sync.WriteBackPermissionStatus
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.domain.analytics.WorkoutTimeAndText
 import com.cutstepssync.ui.components.ChartPoint
 import com.cutstepssync.ui.components.CleanLineChart
 import com.cutstepssync.ui.components.FlatCard
@@ -1057,8 +1058,9 @@ class ScreenScreenshotTest {
     private fun buildFixtureSets(): List<WorkoutSetWithExercise> {
         val exMap = fixtureExercises.associateBy { it.id }
         var id = 1L
-        fun mk(date: String, exId: Long, order: Int, weight: Double, reps: Int, comment: String? = null) =
-            WorkoutSetEntity(
+        fun mk(date: String, exId: Long, order: Int, weight: Double, reps: Int, comment: String? = null): WorkoutSetEntity {
+            val mins = (19 * 60 + 5 + (exId.toInt() - 1) * 11 + (order - 1) * 3).coerceAtMost(23 * 59)
+            return WorkoutSetEntity(
                 id = id++,
                 date = date,
                 exerciseId = exId,
@@ -1066,8 +1068,9 @@ class ScreenScreenshotTest {
                 weightKg = weight,
                 reps = reps,
                 comment = comment,
-                timestamp = 1798000000000L + id * 60_000L,
+                timestamp = WorkoutTimeAndText.combineDateAndMinutesToEpochMs(date, mins),
             )
+        }
 
         val raw = listOf(
             // Exercise 1: Long-name bench progression across 7 dates + 4 sets on Dec 23 (1 multi-line comment collapsed, 1 PR)

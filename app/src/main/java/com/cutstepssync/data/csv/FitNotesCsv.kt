@@ -1,6 +1,7 @@
 package com.cutstepssync.data.csv
 
 import com.cutstepssync.data.db.ExerciseType
+import com.cutstepssync.domain.analytics.WorkoutTimeAndText
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -15,6 +16,7 @@ data class FitNotesCsvRow(
     val distanceUnit: String?,
     val durationSec: Int?,
     val comment: String?,
+    val loggedTime: String? = null,
 )
 
 data class CsvParseResult(
@@ -25,6 +27,8 @@ data class CsvParseResult(
 object FitNotesCsv {
     const val HEADER: String =
         "Date,Exercise,Category,Weight,Weight Unit,Reps,Distance,Distance Unit,Time,Comment"
+    const val HEADER_WITH_LOGGED_TIME: String =
+        "$HEADER,Logged Time"
     private const val LBS_TO_KG: Double = 0.45359237
 
     /**
@@ -72,6 +76,7 @@ object FitNotesCsv {
         val distUnitIdx = col("distance unit")
         val timeIdx = col("time", "duration")
         val commentIdx = col("comment", "notes", "note")
+        val loggedTimeIdx = col("logged time", "logged_time", "clock time", "timestamp")
 
         val rows = mutableListOf<FitNotesCsvRow>()
         var skipped = 0
@@ -98,6 +103,9 @@ object FitNotesCsv {
             val distanceUnit = fields.cell(distUnitIdx).takeIf { it.isNotEmpty() }
             val rawTime = fields.cell(timeIdx)
             val rawComment = fields.rawCell(commentIdx)
+            val rawLoggedTime = fields.cell(loggedTimeIdx)
+            val normalizedLoggedTime = rawLoggedTime
+                .takeIf { WorkoutTimeAndText.parseClockMinutes(it) != null }
 
             val parsedWeight = rawWeight.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..10_000.0 }?.let { value ->
                 if (weightUnit.equals("lbs", ignoreCase = true) || weightUnit.equals("lb", ignoreCase = true)) {
@@ -127,6 +135,7 @@ object FitNotesCsv {
                     distanceUnit = distanceUnit,
                     durationSec = parsedDuration,
                     comment = normalizedComment,
+                    loggedTime = normalizedLoggedTime,
                 ),
             )
         }
@@ -134,9 +143,12 @@ object FitNotesCsv {
         return CsvParseResult(rows = rows, skippedLines = skipped)
     }
 
-    /** Export rows into exact FitNotes CSV format (`HEADER` + RFC-4180 escaped records). */
-    fun export(rows: List<FitNotesCsvRow>): String = buildString {
-        appendLine(HEADER)
+    /** Export rows into exact FitNotes CSV format (`HEADER` + RFC-4180 escaped records), optionally appending `Logged Time`. */
+    fun export(
+        rows: List<FitNotesCsvRow>,
+        includeLoggedTime: Boolean = false,
+    ): String = buildString {
+        appendLine(if (includeLoggedTime) HEADER_WITH_LOGGED_TIME else HEADER)
         rows.forEach { row ->
             val safeWeight = row.weightKg?.takeIf { it.isFinite() }
             val safeDistance = row.distance?.takeIf { it.isFinite() }
@@ -168,6 +180,10 @@ object FitNotesCsv {
             append(timeText)
             append(',')
             append(commentText)
+            if (includeLoggedTime) {
+                append(',')
+                append(csvField(row.loggedTime.orEmpty()))
+            }
             append('\n')
         }
     }

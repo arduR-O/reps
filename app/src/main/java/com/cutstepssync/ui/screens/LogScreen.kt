@@ -71,9 +71,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -89,6 +91,7 @@ import com.cutstepssync.data.db.TemplateWithExercises
 import com.cutstepssync.data.db.WorkoutSetEntity
 import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.domain.analytics.WorkoutTimeAndText
 import com.cutstepssync.ui.QueuedExerciseSlot
 import com.cutstepssync.ui.TemplateLoadMode
 import com.cutstepssync.ui.components.ContextActionItem
@@ -101,6 +104,7 @@ import com.cutstepssync.ui.components.clearFocusOnTap
 import com.cutstepssync.ui.components.formatDistanceCompact
 import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.components.horizontalLongPressDragOrMenu
+import com.cutstepssync.ui.components.horizontalReorderContainer
 import com.cutstepssync.ui.components.rememberHorizontalReorderState
 import com.cutstepssync.ui.theme.RepsColors
 import com.cutstepssync.ui.theme.RepsIcons
@@ -177,6 +181,7 @@ fun LogScreen(
     onDeleteSetWithUndo: (WorkoutSetEntity) -> Unit,
     onOpenExerciseStats: (Long) -> Unit,
     onOpenSyncSettings: (() -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {},
     onFinishWorkout: (LocalDate, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -199,6 +204,7 @@ fun LogScreen(
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val clipboardManager = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
 
     val latestSelectedDate by rememberUpdatedState(selectedDate)
@@ -267,6 +273,25 @@ fun LogScreen(
             currentDaySets.forEach { add(it.exercise.id) }
             queuedByDate[currentDateKey].orEmpty().forEach { add(it.exerciseId) }
         }
+    }
+
+    fun copyDayWorkoutToClipboard(date: LocalDate) {
+        val key = date.toString()
+        val sets = setsByDate[key].orEmpty()
+        if (sets.isEmpty()) {
+            onShowMessage("No sets logged to copy.")
+            return
+        }
+        val orderIds = queuedByDate[key].orEmpty().map { it.exerciseId }
+        val text = WorkoutTimeAndText.formatDayWorkoutAsText(
+            date = date,
+            daySets = sets,
+            exerciseOrderIds = orderIds,
+            templateName = activeTemplateNameByDate[key],
+        )
+        clipboardManager.setText(AnnotatedString(text))
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onShowMessage("Copied workout to clipboard")
     }
 
     fun requestTemplateLoad(date: LocalDate, tpl: TemplateWithExercises) {
@@ -489,6 +514,7 @@ fun LogScreen(
                 onOpenEditExercise = { ex -> editingExercise = ex },
                 onOpenExerciseNotes = { ex -> notesExercise = ex },
                 onOpenPlateCalc = { w, onApply -> plateCalcRequest = w to onApply },
+                onCopyDayWorkout = { copyDayWorkoutToClipboard(pageDate) },
                 onOpenFinishSheet = { showFinishSheet = true },
                 isToday = pageDate == today,
                 onLogSet = { exId, w, r, d, du, dur, comment, onSaved ->
@@ -790,6 +816,7 @@ fun LogScreen(
             hasWriteExercisePermission = hasWriteExercisePermission,
             isSyncing = isSyncingWorkouts,
             onDismiss = { showFinishSheet = false },
+            onCopyWorkoutText = { copyDayWorkoutToClipboard(selectedDate) },
             onOpenSyncSettings = onOpenSyncSettings,
             onConfirmFinish = { writeToHc ->
                 onFinishWorkout(selectedDate, writeToHc)
@@ -895,6 +922,7 @@ private fun DayWorkoutPage(
     onOpenEditExercise: (ExerciseEntity) -> Unit = {},
     onOpenExerciseNotes: (ExerciseEntity) -> Unit,
     onOpenPlateCalc: (Double, (Double) -> Unit) -> Unit,
+    onCopyDayWorkout: () -> Unit = {},
     onOpenFinishSheet: () -> Unit = {},
     isToday: Boolean = true,
     onLogSet: (
@@ -1161,7 +1189,8 @@ private fun DayWorkoutPage(
             state = queueRowState,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 50.dp),
+                .heightIn(min = 50.dp)
+                .horizontalReorderContainer(horizontalReorderState),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1259,7 +1288,7 @@ private fun DayWorkoutPage(
                             },
                         )
                         .padding(end = 4.dp),
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
                 ) {
                     Text(
                         text = activeExercise.name,
@@ -1283,6 +1312,11 @@ private fun DayWorkoutPage(
                                 text = targetLabel,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = RepsColors.Accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(RepsColors.AccentSubtle)
+                                    .border(1.dp, RepsColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
                             )
                         }
                         val secondaryBits = listOfNotNull(
@@ -1291,7 +1325,7 @@ private fun DayWorkoutPage(
                         ).joinToString(" · ")
                         if (secondaryBits.isNotEmpty()) {
                             TabularText(
-                                text = if (targetLabel != null) "· $secondaryBits" else secondaryBits,
+                                text = secondaryBits,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RepsColors.TextMuted,
                                 maxLines = 1,
@@ -1427,6 +1461,16 @@ private fun DayWorkoutPage(
                                     },
                                 )
                             }
+                            if (daySets.isNotEmpty()) {
+                                HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                                DropdownMenuItem(
+                                    text = { Text("Copy Day's Workout") },
+                                    onClick = {
+                                        headerMenuExpanded = false
+                                        onCopyDayWorkout()
+                                    },
+                                )
+                            }
                             if (!isToday && daySets.isNotEmpty()) {
                                 DropdownMenuItem(
                                     text = { Text("Finish & Sync Workout") },
@@ -1450,6 +1494,7 @@ private fun DayWorkoutPage(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val repRangePlaceholder = activeSlot.formatRepRange().orEmpty()
+                val repsFieldLabel = if (repRangePlaceholder.isNotEmpty()) "Reps ($repRangePlaceholder)" else "Reps"
                 when (activeExercise.type) {
                     ExerciseType.WEIGHT_REPS -> {
                         LabeledNumericBox(
@@ -1469,7 +1514,7 @@ private fun DayWorkoutPage(
                             modifier = Modifier.weight(0.39f),
                         )
                         LabeledNumericBox(
-                            label = "Reps",
+                            label = repsFieldLabel,
                             value = repsText,
                             onValueChange = {
                                 hasUserEditedInputs = true
@@ -1490,7 +1535,7 @@ private fun DayWorkoutPage(
 
                     ExerciseType.BODYWEIGHT_REPS -> {
                         LabeledNumericBox(
-                            label = "Reps",
+                            label = repsFieldLabel,
                             value = repsText,
                             onValueChange = {
                                 hasUserEditedInputs = true
@@ -1670,90 +1715,108 @@ private fun DayWorkoutPage(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
 
-            // Per-set animated LazyColumn styled as one clean flat container (press-and-hold opens options)
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(bottom = 12.dp),
-            ) {
-                if (todaySetsForActive.isEmpty()) {
-                    item(key = "empty_sets_state") {
-                        FlatCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                        ) {
-                            Text(
-                                text = "No sets logged yet",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = RepsColors.TextMuted,
-                            )
-                        }
+            // Pinned Sets card header + smoothly clipped scrolling set rows (keeps set count & volume always visible)
+            if (todaySetsForActive.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    FlatCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                    ) {
+                        Text(
+                            text = "No sets logged yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = RepsColors.TextMuted,
+                        )
                     }
-                } else {
-                    item(key = "sets_header") {
-                        val headerShape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
-                        Column(
+                }
+            } else {
+                val targetSets = activeSlot.targetSets
+                val repRange = activeSlot.formatRepRange()
+                val setsHeaderLabel = buildString {
+                    if (targetSets != null) {
+                        append("Sets (${todaySetsForActive.size}/$targetSets)")
+                    } else {
+                        append("Sets (${todaySetsForActive.size})")
+                    }
+                    if (repRange != null && (activeExercise.type == ExerciseType.WEIGHT_REPS || activeExercise.type == ExerciseType.BODYWEIGHT_REPS)) {
+                        append(" · ")
+                        append(repRange)
+                        append(" reps")
+                    }
+                }
+                val exTonnage = todaySetsForActive.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+                val cardShape = RoundedCornerShape(10.dp)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(bottom = 12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(RepsColors.Surface, cardShape)
+                            .border(1.dp, RepsColors.Border, cardShape),
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(headerShape)
-                                .background(RepsColors.Surface, headerShape)
-                                .border(1.dp, RepsColors.Border, headerShape),
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
+                            TabularText(
+                                text = setsHeaderLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RepsColors.TextSecondary,
+                            )
+                            if (exTonnage > 0.0) {
                                 TabularText(
-                                    text = "Sets (${todaySetsForActive.size})",
+                                    text = formatVolumeWithCommas(exTonnage),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = RepsColors.TextSecondary,
+                                    color = RepsColors.TextMuted,
                                 )
-                                val exTonnage = todaySetsForActive.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
-                                if (exTonnage > 0.0) {
-                                    TabularText(
-                                        text = formatVolumeWithCommas(exTonnage),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = RepsColors.TextMuted,
-                                    )
-                                }
                             }
                         }
-                    }
-
-                    itemsIndexed(todaySetsForActive, key = { _, s -> s.id }) { idx, set ->
-                        val isLast = idx == todaySetsForActive.lastIndex
-                        val rowShape = if (isLast) {
-                            RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp)
-                        } else {
-                            RoundedCornerShape(0.dp)
-                        }
-                        Column(
+                        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .animateItem()
-                                .clip(rowShape)
-                                .background(RepsColors.Surface, rowShape)
-                                .border(1.dp, RepsColors.Border, rowShape),
+                                .weight(1f, fill = false),
                         ) {
-                            LoggedSetRow(
-                                setNumber = idx + 1,
-                                set = set,
-                                exerciseType = activeExercise.type,
-                                onEdit = { onEditSet(set) },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    contextSet = set
-                                },
-                                onComment = { onCommentSet(set) },
-                                onCopyToInputs = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    copySetIntoInputs(set)
-                                },
-                                onDelete = { onDeleteSet(set) },
-                            )
+                            itemsIndexed(todaySetsForActive, key = { _, s -> s.id }) { idx, set ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(),
+                                ) {
+                                    LoggedSetRow(
+                                        setNumber = idx + 1,
+                                        set = set,
+                                        exerciseType = activeExercise.type,
+                                        onEdit = { onEditSet(set) },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            contextSet = set
+                                        },
+                                        onComment = { onCommentSet(set) },
+                                        onCopyToInputs = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            copySetIntoInputs(set)
+                                        },
+                                        onDelete = { onDeleteSet(set) },
+                                    )
+                                    if (idx < todaySetsForActive.lastIndex) {
+                                        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1790,12 +1853,13 @@ private fun DayWorkoutPage(
                         .heightIn(min = 48.dp),
                 ) {
                     if (prevEntry != null) {
-                        Text(
-                            text = "← ",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RepsColors.TextPrimary,
-                            maxLines = 1,
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = null,
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(16.dp),
                         )
+                        Spacer(modifier = Modifier.width(2.dp))
                         Text(
                             text = prevEntry.name,
                             style = MaterialTheme.typography.labelMedium,
@@ -1860,11 +1924,12 @@ private fun DayWorkoutPage(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        Text(
-                            text = " →",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RepsColors.TextPrimary,
-                            maxLines = 1,
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(16.dp),
                         )
                     } else {
                         Text(
@@ -1939,9 +2004,14 @@ private fun DayWorkoutPage(
 
     contextSet?.let { set ->
         val hasNote = !set.comment.isNullOrBlank()
+        val clockLabel = WorkoutTimeAndText.formatSameDayClockTime(set.date, set.timestamp)
+        val subtitleText = listOfNotNull(
+            clockLabel?.let { "Logged at $it" },
+            set.comment?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ").takeIf { it.isNotEmpty() }
         ContextActionSheet(
             title = formatSetPrimaryLabel(set, activeExercise.type),
-            subtitle = set.comment?.takeIf { it.isNotBlank() },
+            subtitle = subtitleText,
             onDismiss = { contextSet = null },
             actions = listOf(
                 ContextActionItem(
@@ -2028,6 +2098,9 @@ private fun LoggedSetRow(
 
     val hasPr = set.isE1rmPr || set.isWeightPr || set.isRepPr
     val hasComment = !set.comment.isNullOrBlank()
+    val clockTimeLabel = remember(set.date, set.timestamp) {
+        WorkoutTimeAndText.formatSameDayClockTime(set.date, set.timestamp)
+    }
 
     // Uniform min 52.dp height — tap to edit, hold for contextual action sheet, 44dp separated icon targets
     Row(
@@ -2054,12 +2127,23 @@ private fun LoggedSetRow(
                 modifier = Modifier.widthIn(min = 20.dp),
             )
 
-            TabularText(
-                text = formatSetPrimaryLabel(set, exerciseType),
-                style = MaterialTheme.typography.titleMedium,
-                color = RepsColors.TextPrimary,
+            Column(
                 modifier = Modifier.weight(1f, fill = false),
-            )
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                TabularText(
+                    text = formatSetPrimaryLabel(set, exerciseType),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RepsColors.TextPrimary,
+                )
+                if (clockTimeLabel != null) {
+                    TabularText(
+                        text = clockTimeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = RepsColors.TextMuted,
+                    )
+                }
+            }
         }
 
         Row(

@@ -49,7 +49,7 @@ class BackgroundSyncWorker(
         private const val KEY_DATE = "date"
         private const val ACTION_BODY = "body"
         private const val ACTION_WORKOUT = "workout"
-        private const val MAX_RETRY_ATTEMPTS = 4
+        private const val MAX_RETRY_ATTEMPTS = 5
 
         /** Enqueue coalesced background webhook sync for a single body/sleep date after local save. */
         fun enqueueBodySync(context: Context, date: String) {

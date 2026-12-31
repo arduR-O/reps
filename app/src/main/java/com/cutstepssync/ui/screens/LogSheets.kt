@@ -1,6 +1,7 @@
 package com.cutstepssync.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -92,6 +94,7 @@ import com.cutstepssync.data.db.WorkoutSetEntity
 import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.domain.analytics.SessionTonnageSummary
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.domain.analytics.WorkoutTimeAndText
 import com.cutstepssync.ui.QueuedExerciseSlot
 import com.cutstepssync.PersistedSyncState
 import com.cutstepssync.ui.components.CustomNumericValueDialog
@@ -109,6 +112,7 @@ import com.cutstepssync.ui.components.formatDistanceCompact
 import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.components.formatKgOneDecimal
 import com.cutstepssync.ui.components.rememberVerticalReorderState
+import com.cutstepssync.ui.components.verticalReorderContainer
 import com.cutstepssync.ui.components.verticalReorderItem
 import com.cutstepssync.ui.theme.MuscleGroupColors
 import com.cutstepssync.ui.theme.RepsColors
@@ -160,14 +164,9 @@ fun TemplatesModalSheet(
     onExportTemplatesCsv: () -> Unit = {},
     onOpenCsvFormatGuide: () -> Unit = {},
 ) {
-    var isDragging by remember { mutableStateOf(false) }
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { !isDragging },
-    )
     RepsModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        sheetGesturesEnabled = false,
     ) {
         TemplatesSheetContent(
             templates = templates,
@@ -188,7 +187,6 @@ fun TemplatesModalSheet(
             onImportTemplatesCsv = onImportTemplatesCsv,
             onExportTemplatesCsv = onExportTemplatesCsv,
             onOpenCsvFormatGuide = onOpenCsvFormatGuide,
-            onDraggingChange = { isDragging = it },
         )
     }
 }
@@ -433,7 +431,9 @@ fun TemplatesSheetContent(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
+                    .weight(1f, fill = false)
+                    .clipToBounds()
+                    .verticalReorderContainer(reorderState),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(orderedTemplates, key = { it.template.id }) { tpl ->
@@ -806,14 +806,9 @@ fun TemplateBuilderModalSheet(
     onCreateExercise: (String, String, ExerciseType, (ExerciseEntity) -> Unit) -> Unit,
     onSave: (Long, String, String, List<TemplateExerciseEntity>) -> Unit,
 ) {
-    var isDragging by remember { mutableStateOf(false) }
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { !isDragging },
-    )
     RepsModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        sheetGesturesEnabled = false,
     ) {
         TemplateBuilderSheetContent(
             existing = existing,
@@ -823,7 +818,6 @@ fun TemplateBuilderModalSheet(
             onDismiss = onDismiss,
             onCreateExercise = onCreateExercise,
             onSave = onSave,
-            onDraggingChange = { isDragging = it },
         )
     }
 }
@@ -973,7 +967,9 @@ fun TemplateBuilderSheetContent(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false),
+                .weight(1f, fill = false)
+                .clipToBounds()
+                .verticalReorderContainer(reorderState),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(draftItems, key = { _, item -> item.exercise.id }) { idx, item ->
@@ -1180,6 +1176,7 @@ fun TemplateBuilderSheetContent(
         ExerciseSearchModalSheet(
             exercises = exercises,
             allSets = allSets,
+            todayExerciseIds = draftItems.map { it.exercise.id }.toSet(),
             onDismiss = { showAddPicker = false },
             onSelectExercise = { ex ->
                 if (draftItems.none { it.exercise.id == ex.id }) {
@@ -1393,14 +1390,9 @@ fun DayQueueManagerModalSheet(
             orderedEntries.addAll(entries)
         }
     }
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { !reorderState.isDragging },
-    )
-
     RepsModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        sheetGesturesEnabled = false,
     ) {
         val hasUnlogged = entries.any { (ex, _) -> (loggedCountsByExerciseId[ex.id] ?: 0) == 0 }
         Column(
@@ -1459,7 +1451,8 @@ fun DayQueueManagerModalSheet(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
+                    .weight(1f, fill = false)
+                    .verticalReorderContainer(reorderState),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 itemsIndexed(orderedEntries, key = { _, (ex, _) -> ex.id }) { _, (ex, slot) ->
@@ -2498,6 +2491,7 @@ fun SessionRecapModalSheet(
     onDismiss: () -> Unit,
     onConfirmFinish: (Boolean) -> Unit,
     today: LocalDate = LocalDate.now(),
+    onCopyWorkoutText: (() -> Unit)? = null,
     onOpenSyncSettings: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -2604,6 +2598,26 @@ fun SessionRecapModalSheet(
                         disabledUncheckedBorderColor = RepsColors.Border,
                     ),
                 )
+            }
+
+            if (onCopyWorkoutText != null) {
+                OutlinedButton(
+                    onClick = onCopyWorkoutText,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Icon(
+                        imageVector = RepsIcons.ContentCopy,
+                        contentDescription = null,
+                        tint = RepsColors.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Copy Workout as Text", color = RepsColors.TextPrimary, fontWeight = FontWeight.Medium)
+                }
             }
 
             Button(
@@ -3041,7 +3055,7 @@ fun ExerciseHistorySheetContent(
                         Text(
                             text = "Edit",
                             style = MaterialTheme.typography.labelMedium,
-                            color = RepsColors.TextSecondary,
+                            color = RepsColors.Accent,
                         )
                     }
                 }
@@ -3092,6 +3106,9 @@ fun ExerciseHistorySheetContent(
                         else -> "${daysAgo / 7}w ago"
                     }
                     val sessionVol = sets.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+                    val sessionTimeWindow = remember(date, sets) {
+                        WorkoutTimeAndText.formatSameDayTimeWindow(date, sets.map { it.timestamp })
+                    }
                     val displayGroups = remember(sets) { groupHistorySetsForGlance(sets) }
 
                     Column(
@@ -3137,9 +3154,10 @@ fun ExerciseHistorySheetContent(
                                             .padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
                                 }
-                                if (relativeLabel != null) {
+                                val metaText = listOfNotNull(relativeLabel, sessionTimeWindow).joinToString(" · ")
+                                if (metaText.isNotEmpty()) {
                                     TabularText(
-                                        text = relativeLabel,
+                                        text = metaText,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = RepsColors.TextMuted,
                                     )
@@ -3247,7 +3265,8 @@ fun ExerciseHistorySheetContent(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        if (set.isE1rmPr || set.isWeightPr || set.isRepPr) {
+                                        val isPr = set.isE1rmPr || set.isWeightPr || set.isRepPr
+                                        if (isPr) {
                                             val isCardioOrTimed = exercise.type == ExerciseType.DISTANCE_TIME ||
                                                 exercise.type == ExerciseType.TIME
                                             val tag = when {
@@ -3257,9 +3276,18 @@ fun ExerciseHistorySheetContent(
                                             }
                                             FlatPrTag(label = tag)
                                         }
-                                        if (e1rmVal != null) {
+                                        val e1rmBit = e1rmVal?.let {
+                                            if (set.isE1rmPr) "${formatKgOneDecimal(it)} kg" else "1RM ${formatKgOneDecimal(it)} kg"
+                                        }
+                                        val setClockBit = if (grp.repeatCount == 1 && sets.size > 1) {
+                                            WorkoutTimeAndText.formatSameDayClockTime(date, set.timestamp)
+                                        } else {
+                                            null
+                                        }
+                                        val metaRight = listOfNotNull(e1rmBit, setClockBit).joinToString(" · ")
+                                        if (metaRight.isNotEmpty()) {
                                             TabularText(
-                                                text = "1RM ${formatKgOneDecimal(e1rmVal)}",
+                                                text = metaRight,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = RepsColors.TextMuted,
                                             )
@@ -3294,6 +3322,31 @@ fun EditSetDialog(
     onSave: (WorkoutSetEntity) -> Unit,
     onDelete: () -> Unit,
 ) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RepsColors.Surface,
+        title = { Text("Edit Set") },
+        text = {
+            EditSetDialogContent(
+                set = set,
+                exerciseType = exerciseType,
+                onDismiss = onDismiss,
+                onSave = onSave,
+                onDelete = onDelete,
+            )
+        },
+        confirmButton = {},
+    )
+}
+
+@Composable
+internal fun EditSetDialogContent(
+    set: WorkoutSetEntity,
+    exerciseType: ExerciseType,
+    onDismiss: () -> Unit,
+    onSave: (WorkoutSetEntity) -> Unit,
+    onDelete: () -> Unit,
+) {
     var weightText by remember(set.id) {
         mutableStateOf(
             when (exerciseType) {
@@ -3306,9 +3359,17 @@ fun EditSetDialog(
     var distText by remember(set.id) { mutableStateOf(set.distance?.takeIf { it > 0.0 }?.let(::formatDistanceCompact).orEmpty()) }
     var distUnit by remember(set.id) { mutableStateOf(set.distanceUnit?.takeIf { it.isNotBlank() } ?: "km") }
     var timeText by remember(set.id) { mutableStateOf(set.durationSec?.let(FitNotesCsv::formatDurationCompact).orEmpty()) }
+    var loggedClockText by remember(set.id) {
+        mutableStateOf(WorkoutTimeAndText.formatSameDayClockTime(set.date, set.timestamp).orEmpty())
+    }
     var commentText by remember(set.id) { mutableStateOf(set.comment.orEmpty()) }
     val repsFocus = remember { FocusRequester() }
     val timeFocus = remember { FocusRequester() }
+
+    val parsedClockMinutes = remember(loggedClockText) {
+        WorkoutTimeAndText.parseClockMinutes(loggedClockText)
+    }
+    val loggedClockValid = loggedClockText.isBlank() || parsedClockMinutes != null
 
     val isStrength = exerciseType == ExerciseType.WEIGHT_REPS || exerciseType == ExerciseType.BODYWEIGHT_REPS
     val maxDist = if (distUnit.equals("m", ignoreCase = true) ||
@@ -3332,7 +3393,7 @@ fun EditSetDialog(
         else -> parsedDuration != null
     }
 
-    val isValid = if (isStrength) {
+    val isValid = loggedClockValid && if (isStrength) {
         weightValid && parsedReps != null
     } else if (exerciseType == ExerciseType.DISTANCE_TIME) {
         distanceValid && durationValid && ((parsedDistance ?: 0.0) > 0.0 || parsedDuration != null)
@@ -3340,132 +3401,184 @@ fun EditSetDialog(
         parsedDuration != null
     }
 
-    fun buildUpdatedSet(): WorkoutSetEntity = if (isStrength) {
-        set.copy(
-            weightKg = if (exerciseType == ExerciseType.BODYWEIGHT_REPS) (parsedWeight ?: 0.0) else parsedWeight,
-            reps = parsedReps,
-            comment = commentText.trim().takeIf { it.isNotEmpty() },
-        )
-    } else {
-        val cleanDist = if (exerciseType == ExerciseType.DISTANCE_TIME) parsedDistance?.takeIf { it > 0.0 } else null
-        set.copy(
-            distance = cleanDist,
-            distanceUnit = if (cleanDist != null) distUnit else null,
-            durationSec = if (timeText.isBlank()) null else parsedDuration,
-            comment = commentText.trim().takeIf { it.isNotEmpty() },
-        )
+    fun buildUpdatedSet(): WorkoutSetEntity {
+        val originalClock = WorkoutTimeAndText.formatSameDayClockTime(set.date, set.timestamp).orEmpty()
+        val updatedTimestamp = when {
+            loggedClockText.trim() == originalClock -> set.timestamp
+            loggedClockText.isBlank() -> 0L
+            parsedClockMinutes != null -> WorkoutTimeAndText.combineDateAndMinutesToEpochMs(set.date, parsedClockMinutes)
+            else -> set.timestamp
+        }
+        return if (isStrength) {
+            set.copy(
+                weightKg = if (exerciseType == ExerciseType.BODYWEIGHT_REPS) (parsedWeight ?: 0.0) else parsedWeight,
+                reps = parsedReps,
+                comment = commentText.trim().takeIf { it.isNotEmpty() },
+                timestamp = updatedTimestamp,
+            )
+        } else {
+            val cleanDist = if (exerciseType == ExerciseType.DISTANCE_TIME) parsedDistance?.takeIf { it > 0.0 } else null
+            set.copy(
+                distance = cleanDist,
+                distanceUnit = if (cleanDist != null) distUnit else null,
+                durationSec = if (timeText.isBlank()) null else parsedDuration,
+                comment = commentText.trim().takeIf { it.isNotEmpty() },
+                timestamp = updatedTimestamp,
+            )
+        }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = RepsColors.Surface,
-        title = { Text("Edit Set") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (isStrength) {
-                    LabeledNumericBox(
-                        label = if (exerciseType == ExerciseType.BODYWEIGHT_REPS) "Added Weight (kg)" else "Weight (kg)",
-                        value = weightText,
-                        onValueChange = { weightText = it },
-                        isError = !weightValid,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Decimal,
-                            imeAction = ImeAction.Next,
-                        ),
-                        keyboardActions = KeyboardActions(onNext = { repsFocus.requestFocus() }),
-                    )
-                    LabeledNumericBox(
-                        label = "Reps",
-                        value = repsText,
-                        onValueChange = { repsText = it.filter { ch -> ch.isDigit() }.take(3) },
-                        isError = parsedReps == null,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Done,
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { if (isValid) onSave(buildUpdatedSet()) }),
-                        focusRequester = repsFocus,
-                    )
-                } else {
-                    if (exerciseType == ExerciseType.DISTANCE_TIME) {
-                        LabeledNumericBox(
-                            label = "Distance ($distUnit)",
-                            value = distText,
-                            onValueChange = { distText = it },
-                            isError = !distanceValid,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Next,
-                            ),
-                            keyboardActions = KeyboardActions(onNext = { timeFocus.requestFocus() }),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("km", "m", "mi").forEach { unit ->
-                                FlatFilterChip(
-                                    label = unit,
-                                    selected = distUnit.equals(unit, ignoreCase = true),
-                                    onClick = { distUnit = unit },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                    LabeledNumericBox(
-                        label = "Duration (MM:SS)",
-                        value = timeText,
-                        onValueChange = { timeText = it },
-                        placeholder = "0:38",
-                        isError = !durationValid,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Text,
-                            imeAction = ImeAction.Done,
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { if (isValid) onSave(buildUpdatedSet()) }),
-                        focusRequester = timeFocus,
-                    )
-                }
-                LabeledTextBox(
-                    label = "Note",
-                    value = commentText,
-                    onValueChange = { commentText = it },
-                    placeholder = "Optional set note",
-                    singleLine = false,
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (isStrength) {
+            LabeledNumericBox(
+                label = if (exerciseType == ExerciseType.BODYWEIGHT_REPS) "Added Weight (kg)" else "Weight (kg)",
+                value = weightText,
+                onValueChange = { weightText = it },
+                isError = !weightValid,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Next,
+                ),
+                keyboardActions = KeyboardActions(onNext = { repsFocus.requestFocus() }),
+            )
+            LabeledNumericBox(
+                label = "Reps",
+                value = repsText,
+                onValueChange = { repsText = it.filter { ch -> ch.isDigit() }.take(3) },
+                isError = parsedReps == null,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { if (isValid) onSave(buildUpdatedSet()) }),
+                focusRequester = repsFocus,
+            )
+        } else {
+            if (exerciseType == ExerciseType.DISTANCE_TIME) {
+                LabeledNumericBox(
+                    label = "Distance ($distUnit)",
+                    value = distText,
+                    onValueChange = { distText = it },
+                    isError = !distanceValid,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(onNext = { timeFocus.requestFocus() }),
                 )
-            }
-        },
-        confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDelete) {
-                    Text("Delete", color = RepsColors.Alert, fontWeight = FontWeight.Medium)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onDismiss) {
-                        Text("Cancel", color = RepsColors.TextSecondary)
-                    }
-                    TextButton(
-                        enabled = isValid,
-                        onClick = { onSave(buildUpdatedSet()) },
-                    ) {
-                        Text(
-                            text = "Save",
-                            color = if (isValid) RepsColors.Accent else RepsColors.TextMuted,
-                            fontWeight = FontWeight.Bold,
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("km", "m", "mi").forEach { unit ->
+                        FlatFilterChip(
+                            label = unit,
+                            selected = distUnit.equals(unit, ignoreCase = true),
+                            onClick = { distUnit = unit },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
-        },
-    )
+            LabeledNumericBox(
+                label = "Duration (MM:SS)",
+                value = timeText,
+                onValueChange = { timeText = it },
+                placeholder = "0:38",
+                isError = !durationValid,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { if (isValid) onSave(buildUpdatedSet()) }),
+                focusRequester = timeFocus,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LabeledNumericBox(
+                label = "Logged Time (HH:mm)",
+                value = loggedClockText,
+                onValueChange = { next ->
+                    val cleaned = next.filter { ch -> ch.isDigit() || ch == ':' }
+                    val digitsOnly = cleaned.filter { it.isDigit() }
+                    loggedClockText = when {
+                        ':' in cleaned -> cleaned.take(5)
+                        digitsOnly.length >= 4 -> "${digitsOnly.take(2)}:${digitsOnly.drop(2).take(2)}"
+                        digitsOnly.length == 3 && loggedClockText.length < cleaned.length ->
+                            "${digitsOnly.take(2)}:${digitsOnly.drop(2)}"
+                        else -> digitsOnly.take(4)
+                    }
+                },
+                placeholder = "19:15",
+                isError = !loggedClockValid,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { if (isValid) onSave(buildUpdatedSet()) }),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = {
+                    val now = java.time.LocalTime.now()
+                    loggedClockText = WorkoutTimeAndText.formatMinutesClock(now.hour * 60 + now.minute)
+                },
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.height(48.dp),
+            ) {
+                Text("Now", color = RepsColors.Accent, fontWeight = FontWeight.Medium)
+            }
+        }
+        if (!loggedClockValid) {
+            Text(
+                text = "Use 24-hour HH:mm format (e.g. 07:30 or 19:15)",
+                style = MaterialTheme.typography.bodySmall,
+                color = RepsColors.Alert,
+            )
+        }
+        LabeledTextBox(
+            label = "Note",
+            value = commentText,
+            onValueChange = { commentText = it },
+            placeholder = "Optional set note",
+            singleLine = false,
+            minLines = 2,
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onDelete) {
+                Text("Delete", color = RepsColors.Alert, fontWeight = FontWeight.Medium)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = RepsColors.TextSecondary)
+                }
+                TextButton(
+                    enabled = isValid,
+                    onClick = { onSave(buildUpdatedSet()) },
+                ) {
+                    Text(
+                        text = "Save",
+                        color = if (isValid) RepsColors.Accent else RepsColors.TextMuted,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

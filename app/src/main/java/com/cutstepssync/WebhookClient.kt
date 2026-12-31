@@ -1,10 +1,13 @@
 package com.cutstepssync
 
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
@@ -14,27 +17,35 @@ data class WebhookPostResult(
     val httpCode: Int,
     val isSuccessful: Boolean,
     val responseBody: String,
+    val isRetryable: Boolean = !isSuccessful && (httpCode == 0 || httpCode == 429 || httpCode >= 500),
 )
 
 data class WebhookGenericResult(
     val httpCode: Int,
     val isSuccessful: Boolean,
     val responseBody: String,
+    val isRetryable: Boolean = !isSuccessful && (httpCode == 0 || httpCode == 429 || httpCode >= 500),
 )
 
 class WebhookClient(
     private val endpointUrlProvider: () -> String = { DEFAULT_ENDPOINT_URL },
     private val tokenProvider: () -> String = { DEFAULT_TOKEN },
     private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val retryDelaysMs: List<Long> = DEFAULT_RETRY_DELAYS_MS,
+    private val sleepFn: (Long) -> Unit = { Thread.sleep(it) },
 ) {
     constructor(
         endpointUrl: String,
         token: String = DEFAULT_TOKEN,
         httpClient: OkHttpClient = defaultHttpClient(),
+        retryDelaysMs: List<Long> = DEFAULT_RETRY_DELAYS_MS,
+        sleepFn: (Long) -> Unit = { Thread.sleep(it) },
     ) : this(
         endpointUrlProvider = { endpointUrl },
         tokenProvider = { token },
         httpClient = httpClient,
+        retryDelaysMs = retryDelaysMs,
+        sleepFn = sleepFn,
     )
 
     /** POST one day's step total to the Apps Script webhook and return the final HTTP response. */
@@ -47,6 +58,7 @@ class WebhookClient(
             httpCode = result.httpCode,
             isSuccessful = result.isSuccessful,
             responseBody = result.responseBody,
+            isRetryable = result.isRetryable,
         )
     }
 
@@ -92,28 +104,113 @@ class WebhookClient(
                 httpCode = 0,
                 isSuccessful = false,
                 responseBody = "Webhook not configured. Set URL and token in Settings -> Sync Webhook.",
+                isRetryable = false,
             )
         }
-        val request = Request.Builder()
-            .url(url)
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        val parsedUrl = url.toHttpUrlOrNull() ?: return WebhookGenericResult(
+            httpCode = 0,
+            isSuccessful = false,
+            responseBody = "Invalid webhook URL.",
+            isRetryable = false,
+        )
 
-        httpClient.newCall(request).execute().use { response ->
-            val rawBody = response.body?.string().orEmpty().trim()
-            val accepted = response.isSuccessful && isResponseBodyAccepted(rawBody)
-            return WebhookGenericResult(
-                httpCode = response.code,
-                isSuccessful = accepted,
-                responseBody = rawBody.ifEmpty { "(empty response)" },
-            )
+        val maxAttempts = retryDelaysMs.size + 1
+        var lastResult: WebhookGenericResult? = null
+        var lastIoException: IOException? = null
+
+        for (attempt in 0 until maxAttempts) {
+            try {
+                val result = executeWithAppsScriptRedirects(parsedUrl, payload)
+                if (result.isSuccessful || !result.isRetryable || attempt == maxAttempts - 1) {
+                    return result
+                }
+                lastResult = result
+            } catch (e: IOException) {
+                lastIoException = e
+                if (attempt == maxAttempts - 1) {
+                    throw e
+                }
+            }
+            val delayMs = retryDelaysMs[attempt]
+            if (delayMs > 0L) {
+                sleepFn(delayMs)
+            }
         }
+
+        if (lastResult != null) return lastResult
+        throw lastIoException ?: IOException("Webhook request failed")
+    }
+
+    /**
+     * Follow Apps Script redirects explicitly so frontend router bounces back to `script.google.com/.../exec`
+     * preserve POST (preventing `Script function not found: doGet`), while `/macros/echo` responses follow GET.
+     */
+    private fun executeWithAppsScriptRedirects(initialUrl: HttpUrl, payload: String): WebhookGenericResult {
+        var currentUrl = initialUrl
+        var sendAsPost = true
+
+        for (hop in 0..MAX_REDIRECT_HOPS) {
+            val builder = Request.Builder().url(currentUrl)
+            if (sendAsPost) {
+                builder.post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            } else {
+                builder.get()
+            }
+
+            httpClient.newCall(builder.build()).execute().use { response ->
+                val code = response.code
+                val location = response.header("Location")?.trim()
+                if (code in REDIRECT_CODES && !location.isNullOrEmpty() && hop < MAX_REDIRECT_HOPS) {
+                    val nextUrl = currentUrl.resolve(location)
+                    if (nextUrl != null && !(currentUrl.isHttps && !nextUrl.isHttps)) {
+                        sendAsPost = shouldPreservePostOnRedirect(code, nextUrl)
+                        currentUrl = nextUrl
+                        return@use
+                    }
+                }
+
+                val rawBody = response.body?.string().orEmpty().trim()
+                val accepted = response.isSuccessful && isResponseBodyAccepted(rawBody)
+                val summary = summarizeResponseBody(rawBody)
+                val retryable = !accepted && isRetryableFailure(code, rawBody)
+                return WebhookGenericResult(
+                    httpCode = code,
+                    isSuccessful = accepted,
+                    responseBody = summary,
+                    isRetryable = retryable,
+                )
+            }
+        }
+
+        return WebhookGenericResult(
+            httpCode = 0,
+            isSuccessful = false,
+            responseBody = "Too many redirects from webhook endpoint.",
+            isRetryable = true,
+        )
     }
 
     companion object {
         val DEFAULT_ENDPOINT_URL: String = BuildConfig.DEFAULT_WEBHOOK_URL
         val DEFAULT_TOKEN: String = BuildConfig.DEFAULT_WEBHOOK_TOKEN
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private const val MAX_REDIRECT_HOPS = 5
+        private const val MAX_DISPLAY_BODY_CHARS = 240
+        val DEFAULT_RETRY_DELAYS_MS: List<Long> = listOf(1200L, 2800L)
+
+        internal fun shouldPreservePostOnRedirect(statusCode: Int, targetUrl: HttpUrl): Boolean {
+            if (statusCode == 307 || statusCode == 308) return true
+            val host = targetUrl.host.lowercase()
+            val path = targetUrl.encodedPath.lowercase()
+            if (host == "script.googleusercontent.com" || path.contains("/macros/echo")) {
+                return false
+            }
+            if (host == "script.google.com" && path.endsWith("/exec")) {
+                return true
+            }
+            return false
+        }
 
         /**
          * Apps Script web apps return HTTP 200 even on auth failures, runtime exceptions, or HTML error pages.
@@ -122,10 +219,7 @@ class WebhookClient(
         internal fun isResponseBodyAccepted(rawBody: String): Boolean {
             val trimmed = rawBody.trim()
             if (trimmed.isEmpty()) return true
-            val lower = trimmed.lowercase()
-            if (lower.startsWith("<!doctype html") || lower.startsWith("<html")) {
-                return false
-            }
+            if (looksLikeHtml(trimmed)) return false
             if (trimmed.startsWith("{")) {
                 val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return true
                 if (obj.has("ok") && !obj.optBoolean("ok", true)) return false
@@ -138,13 +232,96 @@ class WebhookClient(
             return true
         }
 
-        /** Build an OkHttpClient configured to follow Apps Script's 302 -> GET response redirect. */
+        internal fun isRetryableFailure(httpCode: Int, rawBody: String): Boolean {
+            if (httpCode == 0 || httpCode == 408 || httpCode == 429 || httpCode >= 500) return true
+            val lower = rawBody.lowercase()
+            if (lower.contains("unauthorized") || lower.contains("invalid token")) return false
+            if (looksLikeHtml(rawBody)) return true
+            if (lower.contains("lock") && lower.contains("timeout")) return true
+            if (lower.contains("service invoked too many times") || lower.contains("temporarily unavailable")) return true
+            return false
+        }
+
+        /**
+         * Sanitize either a raw response body or a persisted `"HTTP 200 — <!DOCTYPE html>..."` status line
+         * so even pre-upgrade persisted HTML errors never flood the Steps & Sync UI.
+         */
+        fun summarizeDisplayMessage(rawMessage: String): String {
+            val trimmed = rawMessage.trim()
+            if (trimmed.isEmpty()) return ""
+            val htmlIdx = Regex("(?i)<!doctype\\s+html|<html\\b").find(trimmed)?.range?.first
+            if (htmlIdx != null) {
+                val prefix = trimmed.substring(0, htmlIdx).trim()
+                val summary = summarizeResponseBody(trimmed.substring(htmlIdx))
+                return if (prefix.isNotEmpty()) "$prefix $summary" else summary
+            }
+            return if (trimmed.length <= MAX_DISPLAY_BODY_CHARS) {
+                trimmed
+            } else {
+                trimmed.take(MAX_DISPLAY_BODY_CHARS - 1) + "…"
+            }
+        }
+
+        /** Condense verbose Google Apps Script HTML error pages into a single readable line. */
+        internal fun summarizeResponseBody(rawBody: String): String {
+            val trimmed = rawBody.trim()
+            if (trimmed.isEmpty()) return "(empty response)"
+            if (!looksLikeHtml(trimmed)) {
+                return if (trimmed.length <= MAX_DISPLAY_BODY_CHARS) {
+                    trimmed
+                } else {
+                    trimmed.take(MAX_DISPLAY_BODY_CHARS - 1) + "…"
+                }
+            }
+            val withoutScriptsAndStyles = trimmed
+                .replace(Regex("(?is)<script\\b[^>]*>.*?</script>"), " ")
+                .replace(Regex("(?is)<style\\b[^>]*>.*?</style>"), " ")
+            val errorDiv = Regex("(?is)<div[^>]*class=\"[^\"]*errorMessage[^\"]*\"[^>]*>(.*?)</div>")
+                .find(withoutScriptsAndStyles)?.groupValues?.getOrNull(1)
+            val monospaceDiv = Regex("(?is)<div[^>]*monospace[^>]*>(.*?)</div>")
+                .find(withoutScriptsAndStyles)?.groupValues?.getOrNull(1)
+            val titleText = Regex("(?is)<title[^>]*>(.*?)</title>")
+                .find(withoutScriptsAndStyles)?.groupValues?.getOrNull(1)
+            val bodyFallback = Regex("(?is)<body[^>]*>(.*?)</body>")
+                .find(withoutScriptsAndStyles)?.groupValues?.getOrNull(1)
+                ?: withoutScriptsAndStyles
+
+            val picked = listOfNotNull(errorDiv, monospaceDiv, bodyFallback, titleText)
+                .map { stripHtmlTags(it) }
+                .firstOrNull { it.isNotBlank() }
+                ?: "Unexpected HTML error response"
+            val prefixed = if (picked.startsWith("Apps Script", ignoreCase = true)) picked else "Apps Script error: $picked"
+            return if (prefixed.length <= MAX_DISPLAY_BODY_CHARS) {
+                prefixed
+            } else {
+                prefixed.take(MAX_DISPLAY_BODY_CHARS - 1) + "…"
+            }
+        }
+
+        private fun looksLikeHtml(text: String): Boolean {
+            val lower = text.trimStart().lowercase()
+            return lower.startsWith("<!doctype html") || lower.startsWith("<html")
+        }
+
+        private fun stripHtmlTags(html: String): String = html
+            .replace(Regex("(?is)<[^>]+>"), " ")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        /** Build an OkHttpClient with manual Apps Script redirect handling and generous timeouts. */
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .followRedirects(true)
+            .followRedirects(false)
             .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
             .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
             .build()
     }
 }

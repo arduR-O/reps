@@ -23,6 +23,7 @@ import com.cutstepssync.data.fitnotes.SqliteImportSummary
 import com.cutstepssync.data.sleep.AndroidSleepDataSource
 import com.cutstepssync.data.sync.HealthConnectWriter
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.domain.analytics.WorkoutTimeAndText
 import com.cutstepssync.domain.sleep.InferredSleep
 import com.cutstepssync.domain.sleep.SleepInferenceEngine
 import kotlinx.coroutines.CancellationException
@@ -277,7 +278,7 @@ class WorkoutRepository(
                     distanceUnit = distanceUnit,
                     durationSec = durationSec,
                     comment = comment?.trim()?.takeIf { it.isNotEmpty() },
-                    timestamp = System.currentTimeMillis(),
+                    timestamp = WorkoutTimeAndText.combineDateWithCurrentTimeEpochMs(date),
                 ),
             )
             val updated = recalculatePrsForExercise(exerciseId)
@@ -638,7 +639,7 @@ class WorkoutRepository(
                 responseText = msg,
                 succeeded = response.isSuccessful,
             )
-            val retryable = !response.isSuccessful && (response.httpCode == 429 || response.httpCode >= 500)
+            val retryable = !response.isSuccessful && response.isRetryable
             WebhookActionOutcome(response.isSuccessful, msg, retryable = retryable)
         } catch (e: CancellationException) {
             throw e
@@ -849,10 +850,16 @@ class WorkoutRepository(
         return syncBodyMetricByDate(saved.date, writeWeightToHealthConnect = false)
     }
 
-    /** Export all logged sets in exact FitNotes CSV schema. */
+    /** Export all logged sets in exact FitNotes CSV schema (10 columns). */
     suspend fun exportFitNotesCsv(): String = withContext(Dispatchers.IO) {
-        val rows = setDao.getAllSetsWithExerciseOnce().map { it.toFitNotesRow() }
-        FitNotesCsv.export(rows)
+        val rows = setDao.getAllSetsWithExerciseOnce().map { it.toFitNotesRow(includeLoggedTime = false) }
+        FitNotesCsv.export(rows, includeLoggedTime = false)
+    }
+
+    /** Export all logged sets with the 11th `Logged Time` column for webhook sync and ZIP backups. */
+    suspend fun exportWorkoutsCsvWithTimestamps(): String = withContext(Dispatchers.IO) {
+        val rows = setDao.getAllSetsWithExerciseOnce().map { it.toFitNotesRow(includeLoggedTime = true) }
+        FitNotesCsv.export(rows, includeLoggedTime = true)
     }
 
     /** Export all day templates and their ordered target exercises as CSV. */
@@ -891,7 +898,10 @@ class WorkoutRepository(
             ),
             exercisesCsv = RepsCsvSchemas.exportExercises(exerciseDao.getAllOnce()),
             templatesCsv = RepsCsvSchemas.exportTemplates(templateDao.getTemplatesWithExercisesOnce()),
-            workoutsCsv = FitNotesCsv.export(setDao.getAllSetsWithExerciseOnce().map { it.toFitNotesRow() }),
+            workoutsCsv = FitNotesCsv.export(
+                rows = setDao.getAllSetsWithExerciseOnce().map { it.toFitNotesRow(includeLoggedTime = true) },
+                includeLoggedTime = true,
+            ),
             bodyMetricsCsv = RepsCsvSchemas.exportBodyMetrics(allMetrics),
             fitNotesBodyTrackerCsv = RepsCsvSchemas.exportFitNotesBodyTracker(allMetrics),
         )
@@ -1330,7 +1340,7 @@ class WorkoutRepository(
             )
         }
         try {
-            val csv = exportFitNotesCsv()
+            val csv = exportWorkoutsCsvWithTimestamps()
             val response = webhookClient.postWorkoutsCsv(csv)
             val msg = "HTTP ${response.httpCode} — ${response.responseBody}"
             syncPreferences.saveWorkoutsSyncResult(
@@ -1338,7 +1348,7 @@ class WorkoutRepository(
                 responseText = msg,
                 succeeded = response.isSuccessful,
             )
-            val retryable = !response.isSuccessful && (response.httpCode == 429 || response.httpCode >= 500)
+            val retryable = !response.isSuccessful && response.isRetryable
             WebhookActionOutcome(response.isSuccessful, msg, retryable = retryable)
         } catch (e: CancellationException) {
             throw e
@@ -1438,16 +1448,15 @@ class WorkoutRepository(
             val setsToInsert = mutableListOf<WorkoutSetEntity>()
             var skippedDuplicates = 0
             val affectedExerciseIds = mutableSetOf<Long>()
-            val baseTimestamp = System.currentTimeMillis()
 
-            parsed.rows.forEachIndexed { idx, row ->
+            parsed.rows.forEach { row ->
                 val sig = FitNotesCsv.dedupeSignature(row)
                 val seenCount = (seenInThisImport[sig] ?: 0) + 1
                 seenInThisImport[sig] = seenCount
                 val alreadyInDb = existingCounts[sig] ?: 0
                 if (seenCount <= alreadyInDb) {
                     skippedDuplicates++
-                    return@forEachIndexed
+                    return@forEach
                 }
 
                 val exercise = existingExercises.getValue(row.exercise.trim().lowercase())
@@ -1455,6 +1464,9 @@ class WorkoutRepository(
                 val nextOrder = (maxOrderByDayExercise[key] ?: 0) + 1
                 maxOrderByDayExercise[key] = nextOrder
                 affectedExerciseIds.add(exercise.id)
+                val resolvedTimestamp = row.loggedTime?.let {
+                    WorkoutTimeAndText.parseClockTimeToEpochMs(row.date, it)
+                } ?: 0L
 
                 setsToInsert.add(
                     WorkoutSetEntity(
@@ -1467,7 +1479,7 @@ class WorkoutRepository(
                         distanceUnit = row.distanceUnit,
                         durationSec = row.durationSec,
                         comment = row.comment,
-                        timestamp = baseTimestamp + idx,
+                        timestamp = resolvedTimestamp,
                     ),
                 )
             }
@@ -1562,16 +1574,15 @@ class WorkoutRepository(
                 val setsToInsert = mutableListOf<WorkoutSetEntity>()
                 var skippedDuplicates = 0
                 val affectedExerciseIds = mutableSetOf<Long>()
-                val baseTimestamp = System.currentTimeMillis()
 
-                backup.sets.forEachIndexed { idx, row ->
+                backup.sets.forEach { row ->
                     val sig = FitNotesCsv.dedupeSignature(row)
                     val seenCount = (seenInImport[sig] ?: 0) + 1
                     seenInImport[sig] = seenCount
                     val alreadyInDb = existingCounts[sig] ?: 0
                     if (seenCount <= alreadyInDb) {
                         skippedDuplicates++
-                        return@forEachIndexed
+                        return@forEach
                     }
 
                     val exercise = existingExercises.getValue(row.exercise.trim().lowercase(Locale.ROOT))
@@ -1579,6 +1590,9 @@ class WorkoutRepository(
                     val nextOrder = (maxOrderByDayExercise[key] ?: 0) + 1
                     maxOrderByDayExercise[key] = nextOrder
                     affectedExerciseIds.add(exercise.id)
+                    val resolvedTimestamp = row.loggedTime?.let {
+                        WorkoutTimeAndText.parseClockTimeToEpochMs(row.date, it)
+                    } ?: 0L
 
                     setsToInsert.add(
                         WorkoutSetEntity(
@@ -1591,7 +1605,7 @@ class WorkoutRepository(
                             distanceUnit = row.distanceUnit,
                             durationSec = row.durationSec,
                             comment = row.comment,
-                            timestamp = baseTimestamp + idx,
+                            timestamp = resolvedTimestamp,
                         ),
                     )
                 }
@@ -1720,7 +1734,7 @@ class WorkoutRepository(
         return recalculated
     }
 
-    private fun WorkoutSetWithExercise.toFitNotesRow(): FitNotesCsvRow = FitNotesCsvRow(
+    private fun WorkoutSetWithExercise.toFitNotesRow(includeLoggedTime: Boolean = false): FitNotesCsvRow = FitNotesCsvRow(
         date = set.date,
         exercise = exercise.name,
         category = exercise.category,
@@ -1730,5 +1744,10 @@ class WorkoutRepository(
         distanceUnit = set.distanceUnit,
         durationSec = set.durationSec,
         comment = set.comment,
+        loggedTime = if (includeLoggedTime) {
+            WorkoutTimeAndText.formatSameDayClockTimeHms(set.date, set.timestamp)
+        } else {
+            null
+        },
     )
 }

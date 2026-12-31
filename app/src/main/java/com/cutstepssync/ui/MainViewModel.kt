@@ -115,7 +115,11 @@ object DayQueueLogic {
             TemplateLoadMode.APPEND -> {
                 val updatedExisting = materialized.map { slot ->
                     val tplSlot = templateById[slot.exerciseId]
-                    if (tplSlot != null && slot.targetSets == null && slot.targetReps == null) tplSlot else slot
+                    val shouldAdoptTargets = tplSlot != null && (
+                        (slot.targetSets == null && slot.targetReps == null) ||
+                            (slot.targetRepsMax == null && tplSlot.targetRepsMax != null)
+                        )
+                    if (shouldAdoptTargets) tplSlot!! else slot
                 }
                 val existingIds = updatedExisting.map { it.exerciseId }.toSet()
                 val added = templateSlots.filter { it.exerciseId !in existingIds }
@@ -390,6 +394,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 queuePrefs.edit().putString("state_json", root.toString()).apply()
             }
         }
+    }
+
+    fun showBannerMessage(message: String) {
+        postMessage(message)
     }
 
     fun selectDate(date: LocalDate) {
@@ -803,8 +811,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val matchingDates = updatedActiveNames
                         .filterValues { activeName -> activeName.equals(trimmedName, ignoreCase = true) }
                         .keys
+                    val selectedDateKey = state.selectedDate.toString()
                     val updatedQueues = state.queuedExercisesByDate.mapValues { (dateKey, slots) ->
-                        if (dateKey !in matchingDates) {
+                        val shouldUpdateDate = dateKey in matchingDates || (
+                            dateKey == selectedDateKey &&
+                                updatedActiveNames[dateKey] == null &&
+                                slots.any { it.exerciseId in targetsByExerciseId }
+                            )
+                        if (!shouldUpdateDate) {
                             slots
                         } else {
                             slots.map { slot ->
@@ -904,6 +918,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 targetRepsMax = targetRepsMax,
             )
         }
+        // Link this date to the newly saved template and backfill its targets immediately so rep ranges display right away.
+        val newSlots = items.map { item ->
+            QueuedExerciseSlot(
+                exerciseId = item.exerciseId,
+                targetSets = item.targetSets,
+                targetReps = item.targetReps,
+                targetRepsMax = item.normalizedMaxReps,
+            )
+        }
+        _uiState.update { state ->
+            state.copy(
+                queuedExercisesByDate = state.queuedExercisesByDate + (dateKey to newSlots),
+                activeTemplateNameByDate = state.activeTemplateNameByDate + (dateKey to trimmedName),
+            )
+        }
+        persistDayQueues()
         saveTemplate(
             id = matchingExisting?.template?.id ?: 0L,
             name = trimmedName,

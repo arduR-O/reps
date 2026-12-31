@@ -1,8 +1,15 @@
 package com.cutstepssync.ui
 
 import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -11,6 +18,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -30,9 +38,12 @@ import com.cutstepssync.data.db.TemplateWithExercises
 import com.cutstepssync.data.db.WorkoutSetEntity
 import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.domain.analytics.WorkoutTimeAndText
 import com.cutstepssync.ui.screens.CsvFormatGuideSheetContent
 import com.cutstepssync.ui.screens.CsvFormatTab
+import com.cutstepssync.ui.screens.EditSetDialogContent
 import com.cutstepssync.ui.screens.LogScreen
+import com.cutstepssync.ui.screens.TemplateBuilderModalSheet
 import com.cutstepssync.ui.screens.TemplateBuilderSheetContent
 import com.cutstepssync.ui.screens.TemplatesSheetContent
 import com.cutstepssync.ui.theme.RepsTheme
@@ -550,5 +561,304 @@ class TouchAndUserStoriesTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Date (plus Weight/Waist/Sleep, OR FitNotes Measurement + Value)").assertIsDisplayed()
         composeRule.onNodeWithText("Import").assertDoesNotExist()
+    }
+
+    @Test
+    fun `5-item vertical drag moves exactly one slot without skipping neighbors`() {
+        val exercises = (1L..5L).map { id ->
+            ExerciseEntity(id, "Exercise $id", "Chest", ExerciseType.WEIGHT_REPS)
+        }
+        val initialTemplate = TemplateWithExercises(
+            template = TemplateEntity(1, "Push Full", "#F5A623", 0, null),
+            items = exercises.mapIndexed { idx, ex ->
+                TemplateExerciseWithDetail(
+                    TemplateExerciseEntity(idx.toLong() + 1L, 1, ex.id, idx, 3, 8, 12),
+                    ex,
+                )
+            },
+        )
+        var savedOrder: List<Long> = emptyList()
+
+        composeRule.setContent {
+            RepsTheme {
+                TemplateBuilderSheetContent(
+                    existing = initialTemplate,
+                    exercises = exercises,
+                    onSave = { _, _, _, items -> savedOrder = items.map { it.exerciseId } },
+                    onDismiss = {},
+                    onCreateExercise = { _, _, _, _ -> },
+                )
+            }
+        }
+
+        // Measure the exact vertical center-to-center distance between item 1 and item 2, then drag by 1 slot.
+        val bounds1 = composeRule.onNodeWithContentDescription("Drag to reorder Exercise 1").fetchSemanticsNode().boundsInRoot
+        val bounds2 = composeRule.onNodeWithContentDescription("Drag to reorder Exercise 2").fetchSemanticsNode().boundsInRoot
+        val oneSlotPx = bounds2.center.y - bounds1.center.y
+        val stepPx = oneSlotPx / 12f
+
+        composeRule.onNodeWithContentDescription("Drag to reorder Exercise 1")
+            .performTouchInput {
+                down(center)
+                repeat(12) {
+                    advanceEventTime(16L)
+                    moveBy(Offset(0f, stepPx))
+                }
+                advanceEventTime(16L)
+                up()
+            }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Save Template").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "Dragging down by 1 card must move Exercise 1 strictly to index 1 without skipping neighbors",
+            listOf(2L, 1L, 3L, 4L, 5L),
+            savedOrder,
+        )
+    }
+
+    @Test
+    fun `wrapped TemplateBuilderModalSheet never dismisses when dragging downward inside the sheet`() {
+        val exercises = (1L..5L).map { id ->
+            ExerciseEntity(id, "Exercise $id", "Back", ExerciseType.WEIGHT_REPS)
+        }
+        val initialTemplate = TemplateWithExercises(
+            template = TemplateEntity(1, "Pull Day", "#38BDF8", 0, null),
+            items = exercises.mapIndexed { idx, ex ->
+                TemplateExerciseWithDetail(
+                    TemplateExerciseEntity(idx.toLong() + 1L, 1, ex.id, idx, 3, 8, 12),
+                    ex,
+                )
+            },
+        )
+        var dismissed = false
+
+        composeRule.setContent {
+            RepsTheme {
+                TemplateBuilderModalSheet(
+                    existing = initialTemplate,
+                    exercises = exercises,
+                    onDismiss = { dismissed = true },
+                    onCreateExercise = { _, _, _, _ -> },
+                    onSave = { _, _, _, _ -> },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Swipe downward aggressively inside the real ModalBottomSheet wrapper (previously dismissed the sheet!)
+        composeRule.onNodeWithText("Exercise 1").performTouchInput {
+            down(center)
+            repeat(20) {
+                advanceEventTime(16L)
+                moveBy(Offset(0f, 32f))
+            }
+            advanceEventTime(16L)
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertTrue("Edit Template modal sheet must stay open on downward drag/scroll", !dismissed)
+        composeRule.onNodeWithText("Edit Template").assertIsDisplayed()
+    }
+
+    @Test
+    fun `5-item horizontal queue drag moves strictly one slot without skipping neighbors`() {
+        val today = LocalDate.of(2026, 12, 30)
+        val exercises = (1L..5L).map { id ->
+            ExerciseEntity(id, "Ex$id", "Chest", ExerciseType.WEIGHT_REPS)
+        }
+        var currentQueue = exercises.map { QueuedExerciseSlot(it.id, 3, 8, 10) }
+
+        composeRule.setContent {
+            val queueState = androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableStateOf(currentQueue)
+            }
+            RepsTheme {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = exercises,
+                    allSets = emptyList(),
+                    templates = emptyList(),
+                    queuedByDate = mapOf(today.toString() to queueState.value),
+                    activeExerciseIdByDate = mapOf(today.toString() to 1L),
+                    hcWriteBackEnabled = false,
+                    hasWriteExercisePermission = false,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onReorderExerciseInDateByIds = { _, fromId, toId ->
+                        val res = DayQueueLogic.reorderByIds(queueState.value, emptyList(), fromId, toId, 1L)
+                        queueState.value = res.queue
+                        currentQueue = res.queue
+                    },
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val bounds1 = composeRule.onAllNodesWithText("Ex1").onFirst().fetchSemanticsNode().boundsInRoot
+        val bounds2 = composeRule.onAllNodesWithText("Ex2").onFirst().fetchSemanticsNode().boundsInRoot
+        val onePillPx = bounds2.center.x - bounds1.center.x
+        val stepPx = onePillPx / 10f
+
+        composeRule.onAllNodesWithText("Ex1").onFirst().performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 80L)
+            repeat(10) {
+                advanceEventTime(16L)
+                moveBy(Offset(stepPx, 0f))
+            }
+            advanceEventTime(16L)
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "Dragging right by 1 pill width must move Ex1 strictly to index 1 without skipping neighbors",
+            listOf(2L, 1L, 3L, 4L, 5L),
+            currentQueue.map { it.exerciseId },
+        )
+    }
+
+    @Test
+    fun `LogScreen displays same-day set timestamps, hides legacy bogus times, shows rep ranges, and copies workout text from menu`() {
+        val today = LocalDate.of(2026, 12, 30)
+        val dateKey = today.toString()
+        val ex1 = ExerciseEntity(1, "Bench Press", "Chest", ExerciseType.WEIGHT_REPS)
+        val realTs = WorkoutTimeAndText.combineDateAndMinutesToEpochMs(dateKey, 19 * 60 + 8)
+        val setReal = WorkoutSetEntity(
+            id = 10,
+            date = dateKey,
+            exerciseId = 1,
+            setOrder = 1,
+            weightKg = 80.0,
+            reps = 8,
+            timestamp = realTs,
+        )
+        val setLegacy = WorkoutSetEntity(
+            id = 11,
+            date = dateKey,
+            exerciseId = 1,
+            setOrder = 2,
+            weightKg = 82.5,
+            reps = 6,
+            timestamp = 0L,
+        )
+        var lastMessage: String? = null
+
+        composeRule.setContent {
+            RepsTheme {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = listOf(ex1),
+                    allSets = listOf(
+                        WorkoutSetWithExercise(setReal, ex1),
+                        WorkoutSetWithExercise(setLegacy, ex1),
+                    ),
+                    templates = emptyList(),
+                    queuedByDate = mapOf(
+                        dateKey to listOf(
+                            QueuedExerciseSlot(1, targetSets = 4, targetReps = 8, targetRepsMax = 10),
+                        ),
+                    ),
+                    activeExerciseIdByDate = mapOf(dateKey to 1L),
+                    activeTemplateNameByDate = mapOf(dateKey to "Upper A"),
+                    hcWriteBackEnabled = false,
+                    hasWriteExercisePermission = false,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onShowMessage = { lastMessage = it },
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+
+        // Unmistakable rep range indicators across header, Reps label, and Sets card header
+        composeRule.onNodeWithText("4 × 8–10").assertIsDisplayed()
+        composeRule.onNodeWithText("Reps (8–10)").assertIsDisplayed()
+        composeRule.onNodeWithText("Sets (2/4) · 8–10 reps").assertIsDisplayed()
+        // Same-day set timestamp visible; legacy 0L set has no bogus time
+        composeRule.onNodeWithText("19:08").assertIsDisplayed()
+
+        // Open 3-dots Exercise options -> tap "Copy Day's Workout" -> populates Android clipboard cleanly
+        composeRule.onNodeWithContentDescription("Exercise options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Copy Day's Workout").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("Copied workout to clipboard", lastMessage)
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val copied = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        assertTrue(copied.contains("Upper A"))
+        assertTrue(copied.contains("Bench Press (Chest)"))
+        assertTrue(copied.contains("80 kg × 8 (19:08)"))
+        assertTrue(copied.contains("82.5 kg × 6"))
+    }
+
+    @Test
+    fun `EditSetDialogContent edits set logged clock time into same-day epoch timestamp`() {
+        val dateKey = "2026-12-30"
+        val initialTs = WorkoutTimeAndText.combineDateAndMinutesToEpochMs(dateKey, 19 * 60 + 8)
+        val set = WorkoutSetEntity(
+            id = 42,
+            date = dateKey,
+            exerciseId = 1,
+            setOrder = 1,
+            weightKg = 80.0,
+            reps = 8,
+            timestamp = initialTs,
+        )
+        var savedSet: WorkoutSetEntity? = null
+
+        composeRule.setContent {
+            RepsTheme {
+                EditSetDialogContent(
+                    set = set,
+                    exerciseType = ExerciseType.WEIGHT_REPS,
+                    onDismiss = {},
+                    onSave = { savedSet = it },
+                    onDelete = {},
+                )
+            }
+        }
+
+        composeRule.onNode(hasSetTextAction() and hasText("19:08")).performTextReplacement("18:45")
+        composeRule.onNodeWithText("Save").performClick()
+        composeRule.waitForIdle()
+
+        assertNotNull(savedSet)
+        assertEquals(
+            "18:45",
+            WorkoutTimeAndText.formatSameDayClockTime(dateKey, savedSet!!.timestamp),
+        )
     }
 }

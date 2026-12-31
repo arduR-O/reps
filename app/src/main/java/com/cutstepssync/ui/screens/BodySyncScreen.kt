@@ -1440,13 +1440,18 @@ private fun SyncStatusLine(
             }
         }
         if (rawResponse.isNotBlank() && (succeeded == false || showRaw)) {
+            val displayMessage = remember(rawResponse) {
+                com.cutstepssync.WebhookClient.summarizeDisplayMessage(rawResponse)
+            }
             SelectionContainer {
                 Text(
-                    text = rawResponse,
+                    text = displayMessage,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                     ),
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
                     color = if (succeeded == false) RepsColors.Alert else RepsColors.TextSecondary,
                 )
             }

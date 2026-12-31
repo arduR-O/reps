@@ -303,12 +303,13 @@ object FitNotesSqliteImporter {
         val durationCol = findCol(cols, "duration_seconds", "duration_sec", "durationsec", "duration", "time")
         val commentCol = findCol(cols, "comment", "notes", "note")
         val orderCol = findCol(cols, "set_order", "setorder", "order", "position")
+        val loggedTimeCol = findCol(cols, "logged_time", "timestamp", "time_logged", "created_at")
 
         val selectCols = listOfNotNull(
             idCol, exIdCol, exNameCol, catCol, dateCol,
             metricWeightCol, rawWeightCol, weightUnitCol, isLbsCol,
             repsCol, distanceCol, distanceUnitCol, distanceUnitIdCol,
-            durationCol, commentCol, orderCol,
+            durationCol, commentCol, orderCol, loggedTimeCol,
         ).distinct()
 
         fun idx(col: String?): Int = if (col == null) -1 else selectCols.indexOf(col)
@@ -325,10 +326,16 @@ object FitNotesSqliteImporter {
             null,
         ).use { c ->
             while (c.moveToNext()) {
+                val rawDateText = c.getFlexibleText(idx(dateCol))
                 val dateStr = normalizeDate(
-                    raw = c.getFlexibleText(idx(dateCol)),
+                    raw = rawDateText,
                     zoneId = zoneId,
                 ) ?: continue
+                val extractedLoggedTime = (if (idx(loggedTimeCol) >= 0) {
+                    extractClockTimeHms(c.getFlexibleText(idx(loggedTimeCol)), zoneId)
+                } else {
+                    null
+                }) ?: extractClockTimeHms(rawDateText, zoneId)
 
                 val logId = if (idx(idCol) >= 0) c.getLongOrNull(idx(idCol)) else null
                 val exId = if (idx(exIdCol) >= 0) c.getLongOrNull(idx(exIdCol)) else null
@@ -403,6 +410,7 @@ object FitNotesSqliteImporter {
                         distanceUnit = cleanedDistUnit,
                         durationSec = durationSec,
                         comment = mergedComment,
+                        loggedTime = extractedLoggedTime,
                     ),
                 )
             }
@@ -850,6 +858,28 @@ object FitNotesSqliteImporter {
             else -> return null
         }
         return Instant.ofEpochMilli(epochMillis).atZone(zoneId).toLocalDate().toString()
+    }
+
+    private fun extractClockTimeHms(raw: String?, zoneId: ZoneId): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val match = Regex("(?:T|\\s)(\\d{1,2}):(\\d{2})(?::(\\d{2}))?").find(trimmed)
+        if (match != null) {
+            val h = match.groupValues[1].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+            val m = match.groupValues[2].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+            val s = match.groupValues[3].toIntOrNull()?.takeIf { it in 0..59 } ?: 0
+            if (h == 0 && m == 0 && s == 0) return null
+            return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+        }
+        val asLong = trimmed.toLongOrNull() ?: return null
+        val epochMillis = when {
+            asLong > 10_000_000_000L -> asLong
+            asLong > 100_000_000L -> asLong * 1000L
+            else -> return null
+        }
+        val t = Instant.ofEpochMilli(epochMillis).atZone(zoneId).toLocalTime()
+        if (t.hour == 0 && t.minute == 0 && t.second == 0) return null
+        return String.format(Locale.US, "%02d:%02d:%02d", t.hour, t.minute, t.second)
     }
 
     private fun parseFlexibleDuration(raw: String?): Int? {

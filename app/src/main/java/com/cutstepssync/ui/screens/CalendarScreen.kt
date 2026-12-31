@@ -57,8 +57,11 @@ import androidx.compose.ui.unit.sp
 import com.cutstepssync.data.csv.FitNotesCsv
 import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.domain.analytics.WorkoutTimeAndText
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import com.cutstepssync.ui.components.ContextActionItem
 import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.FlatCard
@@ -85,9 +88,11 @@ fun CalendarScreen(
     today: LocalDate,
     allSets: List<WorkoutSetWithExercise>,
     selectedDate: LocalDate,
+    activeTemplateNameByDate: Map<String, String> = emptyMap(),
     onOpenInLog: (LocalDate) -> Unit,
     onOpenExerciseInLog: (LocalDate, Long) -> Unit = { date, _ -> onOpenInLog(date) },
     onOpenSettings: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val anchorMonthStr = rememberSaveable { YearMonth.from(today).toString() }
@@ -110,6 +115,7 @@ fun CalendarScreen(
     var inspectingNotes by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     var contextDay by remember { mutableStateOf<LocalDate?>(null) }
     val haptic = LocalHapticFeedback.current
+    val clipboardManager = LocalClipboardManager.current
     val allCategories = remember(allSets) {
         (MuscleGroupColors.StandardCategories + allSets.map { it.exercise.category })
             .map { it.trim() }
@@ -325,6 +331,7 @@ fun CalendarScreen(
         }
 
         // Day Preview Card
+        val previewAllSets = allSetsByDate[previewDate.toString()].orEmpty()
         DayPreviewCard(
             date = previewDate,
             today = today,
@@ -332,6 +339,20 @@ fun CalendarScreen(
             activeCategoryFilter = categoryFilter,
             onInspectNotes = { exName, notes -> inspectingNotes = exName to notes },
             onOpenExerciseInLog = { exId -> onOpenExerciseInLog(previewDate, exId) },
+            onCopyWorkout = if (previewAllSets.isNotEmpty()) {
+                {
+                    val text = WorkoutTimeAndText.formatDayWorkoutAsText(
+                        date = previewDate,
+                        daySets = previewAllSets,
+                        templateName = activeTemplateNameByDate[previewDate.toString()],
+                    )
+                    clipboardManager.setText(AnnotatedString(text))
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onShowMessage("Copied workout to clipboard")
+                }
+            } else {
+                null
+            },
             onOpenInLog = { onOpenInLog(previewDate) },
             modifier = Modifier
                 .fillMaxWidth()
@@ -340,20 +361,48 @@ fun CalendarScreen(
     }
 
     contextDay?.let { targetDate ->
-        val dayCount = allSetsByDate[targetDate.toString()].orEmpty().size
+        val daySetsForContext = allSetsByDate[targetDate.toString()].orEmpty()
+        val dayCount = daySetsForContext.size
         val pattern = if (targetDate.year == today.year) "EEE, MMM d" else "EEE, MMM d, yyyy"
         val title = targetDate.format(DateTimeFormatter.ofPattern(pattern, Locale.US))
+        val timeWindow = WorkoutTimeAndText.formatSameDayTimeWindow(
+            targetDate.toString(),
+            daySetsForContext.map { it.set.timestamp },
+        )
         ContextActionSheet(
             title = title,
-            subtitle = if (dayCount == 0) "No sets logged" else "$dayCount sets logged",
+            subtitle = listOfNotNull(
+                if (dayCount == 0) "No sets logged" else "$dayCount sets logged",
+                timeWindow,
+            ).joinToString(" · "),
             onDismiss = { contextDay = null },
-            actions = listOf(
-                ContextActionItem(
-                    label = if (dayCount > 0) "Open Workout in Log" else "Log Workout on This Day",
-                    icon = RepsIcons.FitnessCenter,
-                    onClick = { onOpenInLog(targetDate) },
-                ),
-            ),
+            actions = buildList {
+                add(
+                    ContextActionItem(
+                        label = if (dayCount > 0) "Open Workout in Log" else "Log Workout on This Day",
+                        icon = RepsIcons.FitnessCenter,
+                        onClick = { onOpenInLog(targetDate) },
+                    ),
+                )
+                if (dayCount > 0) {
+                    add(
+                        ContextActionItem(
+                            label = "Copy Workout as Text",
+                            icon = RepsIcons.ContentCopy,
+                            onClick = {
+                                val text = WorkoutTimeAndText.formatDayWorkoutAsText(
+                                    date = targetDate,
+                                    daySets = daySetsForContext,
+                                    templateName = activeTemplateNameByDate[targetDate.toString()],
+                                )
+                                clipboardManager.setText(AnnotatedString(text))
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onShowMessage("Copied workout to clipboard")
+                            },
+                        ),
+                    )
+                }
+            },
         )
     }
 
@@ -534,10 +583,15 @@ private fun DayPreviewCard(
     activeCategoryFilter: String? = null,
     onInspectNotes: (String, List<String>) -> Unit,
     onOpenExerciseInLog: (Long) -> Unit = {},
+    onCopyWorkout: (() -> Unit)? = null,
     onOpenInLog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val grouped = remember(daySets) { daySets.groupBy { it.exercise } }
+    val dateKey = remember(date) { date.toString() }
+    val dayTimeWindow = remember(dateKey, daySets) {
+        WorkoutTimeAndText.formatSameDayTimeWindow(dateKey, daySets.map { it.set.timestamp })
+    }
     val dateLabel = remember(date, today) {
         val pattern = if (date.year == today.year) "EEE, MMM d" else "EEE, MMM d, yyyy"
         date.format(DateTimeFormatter.ofPattern(pattern, Locale.US))
@@ -549,13 +603,37 @@ private fun DayPreviewCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = dateLabel,
-                style = MaterialTheme.typography.titleMedium,
-                color = RepsColors.TextPrimary,
-            )
-            TextButton(onClick = onOpenInLog) {
-                Text("Open in Log", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = dateLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RepsColors.TextPrimary,
+                )
+                if (dayTimeWindow != null) {
+                    TabularText(
+                        text = dayTimeWindow,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RepsColors.TextMuted,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onCopyWorkout != null) {
+                    IconButton(
+                        onClick = onCopyWorkout,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = RepsIcons.ContentCopy,
+                            contentDescription = "Copy workout as text",
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                TextButton(onClick = onOpenInLog) {
+                    Text("Open in Log", color = RepsColors.Accent, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 
@@ -611,8 +689,14 @@ private fun DayPreviewCard(
                                     color = catColor.copy(alpha = 0.90f),
                                     maxLines = 1,
                                 )
+                                val exStartTime = items.map { it.set.timestamp }
+                                    .mapNotNull { WorkoutTimeAndText.formatSameDayClockTime(dateKey, it) }
+                                    .minOrNull()
                                 TabularText(
-                                    text = "· $setWord · $topSummary",
+                                    text = buildString {
+                                        append("· $setWord · $topSummary")
+                                        if (exStartTime != null) append(" · $exStartTime")
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = RepsColors.TextSecondary,
                                     maxLines = 1,
