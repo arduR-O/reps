@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -1940,64 +1941,152 @@ fun MuscleVolumeBarList(
     )
 }
 
-/** Flat Olympic barbell sleeve diagram showing exact kg plates per side. */
+/** Tactile Olympic barbell sleeve diagram showing proportional IWF bumper plates per side (tap a plate to unload). */
 @Composable
 fun BarbellPlateVisual(
     breakdown: PlateBreakdown,
+    onTapLoadedPlate: ((Double) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val plateStrokeColor = RepsColors.BorderStrong
+    val labelPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+        }
+    }
+    // Cached horizontal hitboxes for tap-to-unload directly on the sleeve
+    val plateHitBoxes = remember { mutableListOf<Triple<Float, Float, Double>>() }
+    val latestOnTapLoadedPlate by androidx.compose.runtime.rememberUpdatedState(onTapLoadedPlate)
+
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(104.dp),
+                .height(108.dp)
+                .then(
+                    if (onTapLoadedPlate != null) {
+                        Modifier.pointerInput(breakdown.platesPerSide) {
+                            detectTapGestures { offset ->
+                                val hit = plateHitBoxes.firstOrNull { (l, r, _) -> offset.x in l..r }
+                                if (hit != null) {
+                                    latestOnTapLoadedPlate?.invoke(hit.third)
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
+            plateHitBoxes.clear()
             val cy = size.height / 2f
-            val barLeft = 10.dp.toPx()
-            val collarX = size.width * 0.34f
-            val sleeveEnd = size.width - 10.dp.toPx()
+            val barLeft = 8.dp.toPx()
+            val collarX = size.width * 0.28f
+            val sleeveEnd = size.width - 8.dp.toPx()
 
+            // Knurled steel shaft with metallic top sheen
             drawRect(
                 color = Color(0xFF64748B),
                 topLeft = Offset(barLeft, cy - 3.5.dp.toPx()),
                 size = Size(collarX - barLeft, 7.dp.toPx()),
             )
             drawRect(
+                color = Color(0xFF94A3B8).copy(alpha = 0.55f),
+                topLeft = Offset(barLeft, cy - 3.5.dp.toPx()),
+                size = Size(collarX - barLeft, 2.dp.toPx()),
+            )
+            // Subtle knurl tick marks along the grip shaft
+            val knurlStep = 5.dp.toPx()
+            var kx = barLeft + 8.dp.toPx()
+            while (kx < collarX - 8.dp.toPx()) {
+                drawLine(
+                    color = Color(0xFF334155).copy(alpha = 0.55f),
+                    start = Offset(kx, cy - 3.dp.toPx()),
+                    end = Offset(kx, cy + 3.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                kx += knurlStep
+            }
+
+            // Machined inner collar + bevel
+            drawRoundRect(
                 color = Color(0xFF94A3B8),
-                topLeft = Offset(collarX, cy - 13.dp.toPx()),
-                size = Size(7.dp.toPx(), 26.dp.toPx()),
+                topLeft = Offset(collarX, cy - 14.dp.toPx()),
+                size = Size(8.dp.toPx(), 28.dp.toPx()),
+                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
             )
             drawRect(
-                color = Color(0xFF475569),
-                topLeft = Offset(collarX + 7.dp.toPx(), cy - 5.dp.toPx()),
-                size = Size(sleeveEnd - (collarX + 7.dp.toPx()), 10.dp.toPx()),
+                color = Color(0xFFE2E8F0).copy(alpha = 0.55f),
+                topLeft = Offset(collarX + 1.dp.toPx(), cy - 12.dp.toPx()),
+                size = Size(2.dp.toPx(), 24.dp.toPx()),
             )
 
-            var cursorX = collarX + 10.dp.toPx()
+            // Rotating chrome sleeve
+            drawRoundRect(
+                color = Color(0xFF475569),
+                topLeft = Offset(collarX + 8.dp.toPx(), cy - 5.dp.toPx()),
+                size = Size(sleeveEnd - (collarX + 8.dp.toPx()), 10.dp.toPx()),
+                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+            )
+            drawRect(
+                color = Color(0xFFCBD5E1).copy(alpha = 0.35f),
+                topLeft = Offset(collarX + 8.dp.toPx(), cy - 4.dp.toPx()),
+                size = Size(sleeveEnd - (collarX + 8.dp.toPx()), 2.5.dp.toPx()),
+            )
+
+            var cursorX = collarX + 11.dp.toPx()
+            val gapPx = 2.5.dp.toPx()
+            // Compress slightly if loading 8+ plates on a heavy squat/deadlift so every plate stays visible
+            val totalRawW = breakdown.platesPerSide.sumOf { plateWidthDp(it).toDouble() }.toFloat().dp.toPx() +
+                (breakdown.platesPerSide.size * gapPx)
+            val availW = (sleeveEnd - cursorX - 6.dp.toPx()).coerceAtLeast(24f)
+            val widthScale = if (totalRawW > availW) (availW / totalRawW).coerceAtLeast(0.55f) else 1f
+
             breakdown.platesPerSide.forEach { plateKg ->
-                val plateColor = plateColorForKg(plateKg)
+                val plateColor = iwfPlateColorForKg(plateKg)
                 val plateHeight = plateHeightDp(plateKg).dp.toPx()
-                val plateWidth = plateWidthDp(plateKg).dp.toPx()
-                if (cursorX + plateWidth <= sleeveEnd - 4.dp.toPx()) {
+                val plateWidth = (plateWidthDp(plateKg).dp.toPx() * widthScale).coerceAtLeast(6.dp.toPx())
+                if (cursorX + plateWidth <= sleeveEnd - 2.dp.toPx()) {
+                    val topY = cy - plateHeight / 2f
                     drawRoundRect(
                         color = plateColor,
-                        topLeft = Offset(cursorX, cy - plateHeight / 2f),
+                        topLeft = Offset(cursorX, topY),
                         size = Size(plateWidth, plateHeight),
-                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                        cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                    )
+                    // Subtle top/left chamfer glint for realistic bumper depth
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.24f),
+                        topLeft = Offset(cursorX + 1.dp.toPx(), topY + 2.dp.toPx()),
+                        size = Size((plateWidth * 0.26f).coerceAtLeast(1.5.dp.toPx()), plateHeight - 4.dp.toPx()),
                     )
                     drawRoundRect(
-                        color = plateStrokeColor.copy(alpha = 0.65f),
-                        topLeft = Offset(cursorX, cy - plateHeight / 2f),
+                        color = plateStrokeColor.copy(alpha = 0.72f),
+                        topLeft = Offset(cursorX, topY),
                         size = Size(plateWidth, plateHeight),
-                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                        cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
                         style = Stroke(width = 1.dp.toPx()),
                     )
-                    cursorX += plateWidth + 3.dp.toPx()
+                    if (plateWidth >= 11.dp.toPx()) {
+                        labelPaint.color = if (plateKg == 15.0 || plateKg == 5.0) 0xFF111827.toInt() else 0xFFFFFFFF.toInt()
+                        labelPaint.textSize = (if (plateKg >= 10.0) 8.5f else 7.5f).dp.toPx()
+                        val tag = if (plateKg % 1.0 == 0.0) plateKg.toInt().toString() else ""
+                        if (tag.isNotEmpty()) {
+                            drawContext.canvas.nativeCanvas.drawText(
+                                tag,
+                                cursorX + plateWidth * 0.5f,
+                                cy + labelPaint.textSize * 0.35f,
+                                labelPaint,
+                            )
+                        }
+                    }
+                    plateHitBoxes.add(Triple(cursorX - gapPx * 0.5f, cursorX + plateWidth + gapPx * 0.5f, plateKg))
+                    cursorX += plateWidth + gapPx
                 }
             }
         }
@@ -2020,6 +2109,8 @@ fun BarbellPlateVisual(
                 text = "Per side: $grouped",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = RepsColors.Accent,
+                maxLines = 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             if (breakdown.remainderKg > 0.01) {
                 Text(
@@ -2032,11 +2123,11 @@ fun BarbellPlateVisual(
     }
 }
 
-private fun plateColorForKg(kg: Double): Color = when (kg) {
+fun iwfPlateColorForKg(kg: Double): Color = when (kg) {
     25.0 -> Color(0xFFDC2626)
-    20.0 -> Color(0xFF3B82F6)
+    20.0 -> Color(0xFF2563EB)
     15.0 -> Color(0xFFEAB308)
-    10.0 -> Color(0xFF22C55E)
+    10.0 -> Color(0xFF16A34A)
     5.0 -> Color(0xFFE2E8F0)
     2.5 -> Color(0xFFF97316)
     else -> Color(0xFFA855F7)

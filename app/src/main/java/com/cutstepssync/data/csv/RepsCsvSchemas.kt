@@ -37,6 +37,7 @@ data class TemplateCsvRow(
     val targetRepsMax: Int? = null,
     val accentColorHex: String?,
     val lastUsedDate: String?,
+    val supersetGroup: Int? = null,
 )
 
 data class TemplateCsvParseResult(
@@ -88,10 +89,10 @@ data class CsvBundleFiles(
  */
 object RepsCsvSchemas {
     const val TEMPLATES_HEADER =
-        "Template,Exercise,Category,Exercise Type,Sort Order,Target Sets,Target Reps,Accent Color,Last Used Date"
+        "Template,Exercise,Category,Exercise Type,Sort Order,Target Sets,Target Reps,Accent Color,Last Used Date,Superset Group"
     const val EXERCISES_HEADER = "Exercise,Category,Type,Notes,Archived"
     const val BODY_METRICS_HEADER =
-        "Date,Weight (kg),Weight Time,Waist (cm),Sleep (h),Sleep Start,Sleep End,Sleep Source,Notes"
+        "Date,Weight (kg),Weight Time,Waist (cm),Sleep (h),Sleep Start,Sleep End,Sleep Source,Notes,Calories (kcal),Protein (g)"
     const val FITNOTES_BODY_TRACKER_HEADER =
         "Date,Time,Measurement,Value,Unit,Comment"
     const val APP_CONFIG_HEADER = "Key,Value,Description"
@@ -103,7 +104,13 @@ object RepsCsvSchemas {
     const val KEY_THEME_PALETTE = "theme_palette"
     const val KEY_THEME_MOTION = "theme_motion"
     const val KEY_GYM_COMPANION = "gym_companion"
+    const val KEY_COMPANION_COSMETIC = "companion_cosmetic"
+    const val KEY_GYRO_PARALLAX = "gyro_parallax_enabled"
     const val KEY_GUIDED_SESSIONS = "guided_sessions_enabled"
+    const val KEY_LIVE_WORKOUT_NOTIFICATION = "live_workout_notification_enabled"
+    const val KEY_SHEET_WEIGHT_PULL = "sheet_weight_pull_enabled"
+    const val KEY_CIRCADIAN_SKY = "circadian_sky_enabled"
+    const val KEY_LIVE_WEATHER_CITY = "live_weather_city"
     const val KEY_HC_WRITE_BACK = "hc_write_back_enabled"
     const val KEY_WEBHOOK_URL = "webhook_url"
     const val KEY_WEBHOOK_TOKEN = "webhook_token"
@@ -147,7 +154,11 @@ object RepsCsvSchemas {
                     "sleep start" in headers ||
                     "sleep end" in headers ||
                     "bedtime" in headers ||
-                    "wake time" in headers
+                    "wake time" in headers ||
+                    "calories (kcal)" in headers ||
+                    "calories" in headers ||
+                    "protein (g)" in headers ||
+                    "protein" in headers
                 ) ->
                 DetectedCsvKind.BODY_METRICS
             ("exercise" in headers || "name" in headers || "exercise name" in headers) &&
@@ -184,6 +195,8 @@ object RepsCsvSchemas {
                 append(FitNotesCsv.csvField(tpl.template.accentColorHex))
                 append(',')
                 append(FitNotesCsv.csvField(tpl.template.lastUsedDate.orEmpty()))
+                append(',')
+                append(detail.templateExercise.supersetGroup?.toString().orEmpty())
                 append('\n')
             }
         }
@@ -214,6 +227,7 @@ object RepsCsvSchemas {
                 "target reps" to 6,
                 "accent color" to 7,
                 "last used date" to 8,
+                "superset group" to 9,
             )
         }
         val dataRows = if (hasHeader) records.drop(1) else records
@@ -228,6 +242,7 @@ object RepsCsvSchemas {
         val repsMaxIdx = colIndex(headerMap, "target reps max", "reps max", "max reps")
         val colorIdx = colIndex(headerMap, "accent color", "color")
         val lastUsedIdx = colIndex(headerMap, "last used date", "last used")
+        val supersetIdx = colIndex(headerMap, "superset group", "superset")
 
         val rows = mutableListOf<TemplateCsvRow>()
         var skipped = 0
@@ -251,6 +266,14 @@ object RepsCsvSchemas {
             val (targetReps, targetRepsMax) = parseRepRange(fields.cell(repsIdx), fields.cell(repsMaxIdx))
             val color = fields.cell(colorIdx).takeIf { it.startsWith("#") && it.length in 7..9 }
             val lastUsed = fields.cell(lastUsedIdx).takeIf { it.isNotEmpty() && runCatching { LocalDate.parse(it) }.isSuccess }
+            val supersetRaw = fields.cell(supersetIdx).uppercase(Locale.ROOT)
+            val supersetGroup = supersetRaw.toIntOrNull()?.takeIf { it in 1..3 }
+                ?: when (supersetRaw) {
+                    "A", "SS A" -> 1
+                    "B", "SS B" -> 2
+                    "C", "SS C" -> 3
+                    else -> null
+                }
 
             rows.add(
                 TemplateCsvRow(
@@ -264,6 +287,7 @@ object RepsCsvSchemas {
                     targetRepsMax = targetRepsMax,
                     accentColorHex = color,
                     lastUsedDate = lastUsed,
+                    supersetGroup = supersetGroup,
                 ),
             )
         }
@@ -351,6 +375,10 @@ object RepsCsvSchemas {
             append(if (m.sleepHours != null) m.sleepSource else "")
             append(',')
             append(FitNotesCsv.csvField(m.notes.orEmpty()))
+            append(',')
+            append(m.caloriesKcal?.toString().orEmpty())
+            append(',')
+            append(m.proteinGrams?.takeIf { it.isFinite() }?.let { formatOneOrTwo(it) }.orEmpty())
             append('\n')
         }
     }
@@ -423,6 +451,8 @@ object RepsCsvSchemas {
         val endIdx = colIndex(headerMap, "sleep end", "wake time", "wake")
         val sourceIdx = colIndex(headerMap, "sleep source", "source")
         val notesIdx = colIndex(headerMap, "notes", "note", "comment")
+        val kcalIdx = colIndex(headerMap, "calories (kcal)", "calories", "kcal")
+        val proteinIdx = colIndex(headerMap, "protein (g)", "protein", "protein g")
 
         val rows = mutableListOf<BodyMetricEntity>()
         var skipped = 0
@@ -452,8 +482,13 @@ object RepsCsvSchemas {
             val rawSource = fields.cell(sourceIdx).uppercase(Locale.ROOT)
             val sleepSource = if (rawSource == "AUTO") "AUTO" else "MANUAL"
             val notes = fields.cell(notesIdx).takeIf { it.isNotEmpty() }
+            val caloriesKcal = fields.cell(kcalIdx).toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it in 0.0..20000.0 }
+                ?.roundToInt()
+            val proteinGrams = fields.cell(proteinIdx).toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it in 0.0..600.0 }
 
-            if (weightKg == null && waistCm == null && sleepHours == null && notes == null) {
+            if (weightKg == null && waistCm == null && sleepHours == null && notes == null && caloriesKcal == null && proteinGrams == null) {
                 skipped++
                 return@forEach
             }
@@ -469,6 +504,8 @@ object RepsCsvSchemas {
                     sleepEndMinutes = if (sleepStart != null && sleepEnd != null) sleepEnd else null,
                     sleepSource = sleepSource,
                     weightTimeMinutes = if (weightKg != null) weightTime else null,
+                    caloriesKcal = caloriesKcal,
+                    proteinGrams = proteinGrams,
                 ),
             )
         }
@@ -618,7 +655,7 @@ object RepsCsvSchemas {
                 AppConfigCsvEntry(
                     KEY_THEME_PALETTE,
                     state.themePaletteId,
-                    "App color palette (carbon, pitch, monochrome, sakura, aurora, ascii, synthwave, topo, tokyo_rain, ember, starfield, or paper)",
+                    "App color palette (carbon, pitch, paper, sakura, tokyo_rain, synthwave, starfield, abyssal_drift, sunlit_dunes, aerial_tide, aurora_fjord, or liquid_prism)",
                 ),
             )
             add(
@@ -632,7 +669,21 @@ object RepsCsvSchemas {
                 AppConfigCsvEntry(
                     KEY_GYM_COMPANION,
                     state.gymCompanionId,
-                    "Optional animated gym companion (none, iron_cat, pixel_shiba, mini_mech, or zen_koi)",
+                    "Optional pixel gym companion (none, iron_cat, ember_drake, mini_mech, zen_koi, or capy_bro)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_COMPANION_COSMETIC,
+                    state.companionCosmeticId,
+                    "Optional earned companion milestone gear (none, chalk_cloud, lifting_belt, gold_headband, or iron_crown)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_GYRO_PARALLAX,
+                    state.gyroParallaxEnabled.toString(),
+                    "Opt-in 3D gyroscope tilt parallax for living world backdrops (true or false)",
                 ),
             )
             add(
@@ -640,6 +691,34 @@ object RepsCsvSchemas {
                     KEY_GUIDED_SESSIONS,
                     state.guidedSessionsEnabled.toString(),
                     "Opt-in guided side-by-side workout session mode by default (true or false)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_LIVE_WORKOUT_NOTIFICATION,
+                    state.liveWorkoutNotificationEnabled.toString(),
+                    "Opt-in lockscreen ongoing workout card with quick repeat-set action (true or false)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_SHEET_WEIGHT_PULL,
+                    state.sheetWeightPullEnabled.toString(),
+                    "Opt-in two-way Sheet weight and macro pull (true or false)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_CIRCADIAN_SKY,
+                    state.circadianSkyEnabled.toString(),
+                    "Opt-in real-time local-clock circadian solar lighting (true or false)",
+                ),
+            )
+            add(
+                AppConfigCsvEntry(
+                    KEY_LIVE_WEATHER_CITY,
+                    state.liveWeatherCity,
+                    "Optional city name for zero-permission Open-Meteo atmospheric weather coupling",
                 ),
             )
             add(
@@ -702,7 +781,7 @@ object RepsCsvSchemas {
         dataRows.forEach { fields ->
             val key = fields.cell(keyIdx).lowercase(Locale.ROOT)
             val value = fields.cell(valIdx)
-            if (key.isEmpty() || value.isEmpty()) {
+            if (key.isEmpty() || (value.isEmpty() && key != KEY_LIVE_WEATHER_CITY)) {
                 skipped++
                 return@forEach
             }

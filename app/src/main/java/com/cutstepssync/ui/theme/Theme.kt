@@ -32,6 +32,8 @@ enum class AmbientThemeStyle {
     ABYSSAL_DRIFT,
     SUNLIT_DUNES,
     AERIAL_TIDE,
+    AURORA_FJORD,
+    LIQUID_PRISM,
     SUNLIGHT,
 }
 
@@ -57,17 +59,94 @@ enum class GymCompanionId(
     val tagline: String,
 ) {
     NONE("none", "None", "Off", "Minimalist · no companion"),
-    IRON_CAT("iron_cat", "Bento", "Bento", "Bento · headband cat that presses every set"),
-    PIXEL_SHIBA("pixel_shiba", "Mochi", "Mochi", "Mochi · bandana shiba that cheers PRs"),
-    MINI_MECH("mini_mech", "Byte", "Byte", "Byte · retro CRT gym bot"),
-    ZEN_KOI("zen_koi", "Sora", "Sora", "Sora · borderless swimming koi"),
-    CAPY_BRO("capy_bro", "Yuzu", "Yuzu", "Yuzu · unbothered zen capybara"),
+    IRON_CAT("iron_cat", "Bento", "Bento", "Bento · acrobat cat that hunts world particles"),
+    EMBER_DRAKE("ember_drake", "Kip", "Kip", "Kip · winged dragon that hoards & forges PRs"),
+    MINI_MECH("mini_mech", "Byte", "Byte", "Byte · live CRT telemetry bot with radar & EQ"),
+    ZEN_KOI("zen_koi", "Sora", "Sora", "Sora · world-morphing spirit koi · Dragon Gate leaps"),
+    CAPY_BRO("capy_bro", "Yuzu", "Yuzu", "Yuzu · skateboarding capybara · stacks & onsen"),
     ;
 
     companion object {
-        fun fromId(raw: String?): GymCompanionId =
+        fun parseKnownOrLegacy(raw: String?): GymCompanionId? {
+            val norm = raw?.trim()?.lowercase() ?: return null
+            if (norm == "pixel_shiba") return EMBER_DRAKE
+            return entries.firstOrNull { it.id == norm }
+        }
+
+        fun fromId(raw: String?): GymCompanionId = parseKnownOrLegacy(raw) ?: NONE
+    }
+}
+
+enum class CompanionCosmeticId(
+    val id: String,
+    val label: String,
+    val requirementLabel: String,
+) {
+    NONE("none", "None", "Base look"),
+    CHALK_CLOUD("chalk_cloud", "Chalk Puff", "50+ lifetime sets"),
+    LIFTING_BELT("lifting_belt", "Power Belt", "25,000+ kg lifetime volume"),
+    GOLD_HEADBAND("gold_headband", "Champ Band", "5+ lifetime PRs"),
+    IRON_CROWN("iron_crown", "Iron Crown", "100 kg+ lift or 250+ sets"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): CompanionCosmeticId =
             entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: NONE
     }
+}
+
+@Immutable
+data class CompanionMilestoneStatus(
+    val totalSets: Int,
+    val totalVolumeKg: Double,
+    val totalPrs: Int,
+    val heaviestLiftKg: Double,
+    val unlocked: Set<CompanionCosmeticId>,
+) {
+    fun progressLabel(cosmetic: CompanionCosmeticId): String = when (cosmetic) {
+        CompanionCosmeticId.NONE -> "Always unlocked"
+        CompanionCosmeticId.CHALK_CLOUD ->
+            if (cosmetic in unlocked) "Unlocked · $totalSets sets" else "$totalSets / 50 sets"
+        CompanionCosmeticId.LIFTING_BELT ->
+            if (cosmetic in unlocked) "Unlocked · ${totalVolumeKg.toLong()} kg" else "${totalVolumeKg.toLong()} / 25,000 kg"
+        CompanionCosmeticId.GOLD_HEADBAND ->
+            if (cosmetic in unlocked) "Unlocked · $totalPrs PRs" else "$totalPrs / 5 PRs"
+        CompanionCosmeticId.IRON_CROWN ->
+            if (cosmetic in unlocked) "Unlocked" else "${heaviestLiftKg.toInt()} / 100 kg or $totalSets / 250 sets"
+    }
+}
+
+/** Retroactively evaluates earned pixel companion gear from local Room workout history (zero streak loss). */
+fun evaluateCompanionMilestones(
+    allSets: List<com.cutstepssync.data.db.WorkoutSetWithExercise>,
+): CompanionMilestoneStatus {
+    var totalSets = 0
+    var totalVolume = 0.0
+    var totalPrs = 0
+    var maxWeight = 0.0
+    for (i in allSets.indices) {
+        val s = allSets[i].set
+        totalSets++
+        val w = s.weightKg ?: 0.0
+        val r = s.reps ?: 0
+        if (w > 0.0 && r > 0) totalVolume += w * r
+        if (w > maxWeight) maxWeight = w
+        if (s.isWeightPr || s.isRepPr || s.isE1rmPr) totalPrs++
+    }
+    val unlocked = buildSet {
+        add(CompanionCosmeticId.NONE)
+        if (totalSets >= 50) add(CompanionCosmeticId.CHALK_CLOUD)
+        if (totalVolume >= 25_000.0) add(CompanionCosmeticId.LIFTING_BELT)
+        if (totalPrs >= 5) add(CompanionCosmeticId.GOLD_HEADBAND)
+        if (maxWeight >= 100.0 || totalSets >= 250) add(CompanionCosmeticId.IRON_CROWN)
+    }
+    return CompanionMilestoneStatus(
+        totalSets = totalSets,
+        totalVolumeKg = totalVolume,
+        totalPrs = totalPrs,
+        heaviestLiftKg = maxWeight,
+        unlocked = unlocked,
+    )
 }
 
 enum class RepsPaletteId(
@@ -87,6 +166,8 @@ enum class RepsPaletteId(
     ABYSSAL_DRIFT("abyssal_drift", "Abyssal Drift", "Bioluminescent jellyfish · OLED", AmbientThemeStyle.ABYSSAL_DRIFT),
     SUNLIT_DUNES("sunlit_dunes", "Sunlit Dunes", "Golden desert · wind pennant", AmbientThemeStyle.SUNLIT_DUNES, isLight = true),
     AERIAL_TIDE("aerial_tide", "Aerial Tide", "Top-down turquoise surf", AmbientThemeStyle.AERIAL_TIDE, isLight = true),
+    AURORA_FJORD("aurora_fjord", "Aurora Fjord", "Nordic curtains · mirror lake", AmbientThemeStyle.AURORA_FJORD),
+    LIQUID_PRISM("liquid_prism", "Liquid Prism", "OLED ferrofluid · touch ripples", AmbientThemeStyle.LIQUID_PRISM),
     ;
 
     val isAnimated: Boolean get() = ambientStyle != AmbientThemeStyle.NONE && ambientStyle != AmbientThemeStyle.SUNLIGHT
@@ -100,14 +181,15 @@ enum class RepsPaletteId(
     }
 
     companion object {
+        val CURATED_ENTRIES: List<RepsPaletteId> = entries
         val ALL_IDS: Set<String> = entries.map { it.id }.toSet()
 
         /** Parses a current or removed legacy theme ID, returning null for unknown strings. */
         fun parseKnownOrLegacy(raw: String?): RepsPaletteId? {
             val normalized = raw?.trim()?.lowercase() ?: return null
             return when (normalized) {
-                "monochrome" -> CARBON
-                "aurora" -> ABYSSAL_DRIFT
+                "monochrome", "custom" -> CARBON
+                "aurora" -> AURORA_FJORD
                 "ascii", "matrix", "slate" -> TOKYO_RAIN
                 "topo" -> STARFIELD
                 "ember" -> SUNLIT_DUNES
@@ -427,6 +509,60 @@ object RepsPalettes {
         isLight = true,
     )
 
+    val AURORA_FJORD = RepsPalette(
+        id = RepsPaletteId.AURORA_FJORD,
+        canvas = Color(0xFF030811),
+        surface = Color(0xFF0A1422),
+        surfaceRaised = Color(0xFF122135),
+        inputSurface = Color(0xFF14253B),
+        navBarSurface = Color(0xFF050C17),
+        border = Color(0xFF1E334E),
+        borderStrong = Color(0xFF2E4D73),
+        textPrimary = Color(0xFFF0F8FF),
+        textSecondary = Color(0xFFA7C1D9),
+        textMuted = Color(0xFF6F8BA6),
+        accent = Color(0xFF4FF2B8),
+        onAccent = Color(0xFF041410),
+        accentSubtle = Color(0xFF112C2A),
+        prAccent = Color(0xFFF7CA64),
+        prAccentSubtle = Color(0xFF2B2412),
+        chartBlue = Color(0xFF81A8FF),
+        chartBlueSubtle = Color(0xFF15223D),
+        gain = Color(0xFF6AE8E0),
+        gainSubtle = Color(0xFF102A30),
+        alert = Color(0xFFF46D7A),
+        alertSubtle = Color(0xFF33151D),
+        ambientPrimary = Color(0xFF3CE8AE),
+        ambientSecondary = Color(0xFF9C7DFF),
+    )
+
+    val LIQUID_PRISM = RepsPalette(
+        id = RepsPaletteId.LIQUID_PRISM,
+        canvas = Color(0xFF020206),
+        surface = Color(0xFF0C0D16),
+        surfaceRaised = Color(0xFF161826),
+        inputSurface = Color(0xFF191B2C),
+        navBarSurface = Color(0xFF05060B),
+        border = Color(0xFF262A40),
+        borderStrong = Color(0xFF3B4161),
+        textPrimary = Color(0xFFF6F7FC),
+        textSecondary = Color(0xFFB5B9D4),
+        textMuted = Color(0xFF7D82A3),
+        accent = Color(0xFF7CE8FF),
+        onAccent = Color(0xFF05131A),
+        accentSubtle = Color(0xFF142736),
+        prAccent = Color(0xFFF8B862),
+        prAccentSubtle = Color(0xFF2D2111),
+        chartBlue = Color(0xFFA78BFA),
+        chartBlueSubtle = Color(0xFF201A3B),
+        gain = Color(0xFF4BE0A8),
+        gainSubtle = Color(0xFF0E2922),
+        alert = Color(0xFFFB6D84),
+        alertSubtle = Color(0xFF34141D),
+        ambientPrimary = Color(0xFF6CE0FF),
+        ambientSecondary = Color(0xFFE07BFF),
+    )
+
     fun forId(id: RepsPaletteId): RepsPalette = when (id) {
         RepsPaletteId.CARBON -> CARBON
         RepsPaletteId.PITCH -> PITCH
@@ -438,6 +574,8 @@ object RepsPalettes {
         RepsPaletteId.ABYSSAL_DRIFT -> ABYSSAL_DRIFT
         RepsPaletteId.SUNLIT_DUNES -> SUNLIT_DUNES
         RepsPaletteId.AERIAL_TIDE -> AERIAL_TIDE
+        RepsPaletteId.AURORA_FJORD -> AURORA_FJORD
+        RepsPaletteId.LIQUID_PRISM -> LIQUID_PRISM
     }
 }
 
@@ -719,15 +857,25 @@ fun RepsTheme(
     motionLevel: ThemeMotionLevel = ThemeMotionLevel.SUBTLE,
     companionId: GymCompanionId = GymCompanionId.NONE,
     reduceMotion: Boolean = false,
+    gyroParallaxEnabled: Boolean = false,
+    companionCosmeticId: CompanionCosmeticId = CompanionCosmeticId.NONE,
+    worldEventState: AmbientWorldEventState = remember { AmbientWorldEventState() },
+    companionDirectorState: CompanionDirectorState = remember { CompanionDirectorState() },
     content: @Composable () -> Unit,
 ) {
-    val targetPalette = RepsPalettes.forId(paletteId)
+    val targetPalette = remember(paletteId) {
+        RepsPalettes.forId(paletteId)
+    }
     val colorScheme = remember(targetPalette) { buildColorScheme(targetPalette) }
     CompositionLocalProvider(
         LocalRepsPalette provides targetPalette,
         LocalThemeMotionLevel provides motionLevel,
         LocalGymCompanionId provides companionId,
         LocalReduceMotion provides reduceMotion,
+        LocalGyroParallaxEnabled provides gyroParallaxEnabled,
+        LocalCompanionCosmetic provides companionCosmeticId,
+        LocalWorldEventState provides worldEventState,
+        LocalCompanionDirector provides companionDirectorState,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

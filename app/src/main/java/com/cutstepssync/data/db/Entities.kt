@@ -98,6 +98,7 @@ data class TemplateExerciseEntity(
     val targetSets: Int = 3,
     val targetReps: Int = 8,
     val targetRepsMax: Int? = null,
+    val supersetGroup: Int? = null,
 ) {
     /** Normalized upper bound when strictly greater than [targetReps], otherwise null. */
     val normalizedMaxReps: Int?
@@ -128,7 +129,18 @@ data class BodyMetricEntity(
     val sleepSource: String = "MANUAL",
     val weightTimeMinutes: Int? = null,
     val waistTimeMinutes: Int? = null,
-)
+    val caloriesKcal: Int? = null,
+    val proteinGrams: Double? = null,
+) {
+    /** True when at least one body, sleep, note, or nutrition field is populated on this day's row. */
+    fun hasAnyData(): Boolean =
+        weightKg != null ||
+            waistCm != null ||
+            sleepHours != null ||
+            !notes.isNullOrBlank() ||
+            caloriesKcal != null ||
+            proteinGrams != null
+}
 
 data class WorkoutSetWithExercise(
     @Embedded val set: WorkoutSetEntity,

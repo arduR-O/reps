@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,13 +87,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -128,17 +134,26 @@ import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.components.horizontalLongPressDragOrMenu
 import com.cutstepssync.ui.components.horizontalReorderContainer
 import com.cutstepssync.ui.components.rememberHorizontalReorderState
+import com.cutstepssync.ui.share.WorkoutPosterRenderer
+import com.cutstepssync.ui.theme.CompanionEventKind
+import com.cutstepssync.ui.theme.CompanionExerciseStyle
 import com.cutstepssync.ui.theme.CompanionMood
 import com.cutstepssync.ui.theme.GymCompanionBadge
 import com.cutstepssync.ui.theme.GymCompanionId
+import com.cutstepssync.ui.theme.LocalCompanionDirector
 import com.cutstepssync.ui.theme.LocalGymCompanionId
+import com.cutstepssync.ui.theme.LocalRepsPalette
+import com.cutstepssync.ui.theme.LocalWorldEventState
 import com.cutstepssync.ui.theme.MuscleGroupColors
 import com.cutstepssync.ui.theme.RepsColors
+import com.cutstepssync.ui.theme.RepsHaptics
 import com.cutstepssync.ui.theme.RepsIcons
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -234,6 +249,10 @@ fun LogScreen(
         pageCount = { maxPageIndex + 1 },
     )
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val activePalette = LocalRepsPalette.current
+    val worldEvents = LocalWorldEventState.current
+    val director = LocalCompanionDirector.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val clipboardManager = LocalClipboardManager.current
@@ -318,6 +337,11 @@ fun LogScreen(
     }
     val currentDateKey = selectedDate.toString()
     val currentDaySets = setsByDate[currentDateKey].orEmpty()
+    LaunchedEffect(currentDaySets, queuedByDate, currentDateKey) {
+        val slots = queuedByDate[currentDateKey].orEmpty()
+        val totalTarget = slots.sumOf { it.targetSets ?: 3 }.coerceAtLeast(12)
+        worldEvents.sessionProgress = (currentDaySets.size.toFloat() / totalTarget.toFloat()).coerceIn(0f, 1f)
+    }
     val todayExerciseIds = remember(currentDaySets, queuedByDate, currentDateKey) {
         buildSet {
             currentDaySets.forEach { add(it.exercise.id) }
@@ -362,6 +386,47 @@ fun LogScreen(
         onShowMessage("Copied workout to clipboard")
     }
 
+    var isSharingPoster by remember { mutableStateOf(false) }
+
+    fun shareDayWorkoutPoster(date: LocalDate) {
+        if (isSharingPoster) return
+        val key = date.toString()
+        val sets = setsByDate[key].orEmpty()
+        if (sets.isEmpty()) {
+            onShowMessage("Log at least 1 set to create a poster.")
+            return
+        }
+        val paletteSnap = activePalette
+        val templateSnap = activeTemplateNameByDate[key]
+        isSharingPoster = true
+        scope.launch {
+            try {
+                val bitmap = withContext(Dispatchers.Default) {
+                    val summary = WorkoutAnalytics.summarizeSession(key, allSets)
+                    WorkoutPosterRenderer.renderSessionPoster(
+                        date = date,
+                        daySets = sets,
+                        summary = summary,
+                        palette = paletteSnap,
+                        templateName = templateSnap,
+                    )
+                }
+                val shared = WorkoutPosterRenderer.sharePosterBitmap(
+                    context = context,
+                    bitmap = bitmap,
+                    filenamePrefix = "reps_session_$key",
+                )
+                if (shared) {
+                    director.emit(CompanionEventKind.POSTER_SHARED, worldEvents = worldEvents)
+                } else {
+                    onShowMessage("Could not open share sheet.")
+                }
+            } finally {
+                isSharingPoster = false
+            }
+        }
+    }
+
     fun requestTemplateLoad(date: LocalDate, tpl: TemplateWithExercises, enterSession: Boolean = guidedSessionsEnabled) {
         val dateKey = date.toString()
         val hasExisting = setsByDate[dateKey].orEmpty().isNotEmpty() ||
@@ -388,6 +453,7 @@ fun LogScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .nestedScroll(worldEvents.scrollConnection)
             .clearFocusOnTap()
             .background(RepsColors.ScreenBackground),
     ) {
@@ -618,6 +684,7 @@ fun LogScreen(
                 onOpenExerciseNotes = { ex -> notesExercise = ex },
                 onOpenPlateCalc = { w, onApply -> plateCalcRequest = w to onApply },
                 onCopyDayWorkout = { copyDayWorkoutToClipboard(pageDate) },
+                onShareDayPoster = { shareDayWorkoutPoster(pageDate) },
                 onOpenFinishSheet = { showFinishSheet = true },
                 isToday = pageDate == today,
                 onLogSet = { exId, w, r, d, du, dur, comment, onSaved ->
@@ -1036,6 +1103,7 @@ private fun DayWorkoutPage(
     onOpenExerciseNotes: (ExerciseEntity) -> Unit,
     onOpenPlateCalc: (Double, (Double) -> Unit) -> Unit,
     onCopyDayWorkout: () -> Unit = {},
+    onShareDayPoster: () -> Unit = {},
     onOpenFinishSheet: () -> Unit = {},
     isToday: Boolean = true,
     onLogSet: (
@@ -1048,6 +1116,7 @@ private fun DayWorkoutPage(
         comment: String?,
         onSaved: (isPr: Boolean) -> Unit,
     ) -> Unit,
+    onAfterSetSaved: (() -> Unit)? = null,
     onEditSet: (WorkoutSetEntity) -> Unit,
     onCommentSet: (WorkoutSetEntity) -> Unit,
     onDeleteSet: (WorkoutSetEntity) -> Unit,
@@ -1125,6 +1194,7 @@ private fun DayWorkoutPage(
                     onSetSessionMode(true)
                 },
                 onCopyDayWorkout = onCopyDayWorkout,
+                onShareDayPoster = onShareDayPoster,
                 onOpenAddExercise = onOpenAddExercise,
                 onOpenTemplates = onOpenTemplates,
                 onReplaceExerciseRequest = onReplaceExerciseRequest,
@@ -1160,6 +1230,7 @@ private fun DayWorkoutPage(
                 onOpenExerciseNotes = onOpenExerciseNotes,
                 onOpenPlateCalc = onOpenPlateCalc,
                 onCopyDayWorkout = onCopyDayWorkout,
+                onShareDayPoster = onShareDayPoster,
                 onOpenFinishSheet = onOpenFinishSheet,
                 onLogSet = onLogSet,
                 onEditSet = onEditSet,
@@ -1182,6 +1253,7 @@ private fun FitNotesDayOverview(
     onOpenExerciseInSession: (Long) -> Unit,
     onEnterSession: () -> Unit,
     onCopyDayWorkout: () -> Unit,
+    onShareDayPoster: () -> Unit = {},
     onOpenAddExercise: () -> Unit,
     onOpenTemplates: () -> Unit,
     onReplaceExerciseRequest: (ExerciseEntity) -> Unit,
@@ -1195,7 +1267,6 @@ private fun FitNotesDayOverview(
     onDeleteSet: (WorkoutSetEntity) -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val companionId = LocalGymCompanionId.current
     val dateKey = date.toString()
 
     val setsByExId = remember(daySets) {
@@ -1222,12 +1293,6 @@ private fun FitNotesDayOverview(
     val hasUnlogged = remember(queueEntries, setsByExId) {
         queueEntries.any { (ex, _) -> setsByExId[ex.id].isNullOrEmpty() }
     }
-    val allTargetsMet = remember(queueEntries, setsByExId) {
-        queueEntries.isNotEmpty() && queueEntries.all { (ex, slot) ->
-            val logged = setsByExId[ex.id]?.size ?: 0
-            if (slot.targetSets != null) logged >= slot.targetSets else logged > 0
-        }
-    }
 
     var contextExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
     var contextSet by remember { mutableStateOf<Pair<WorkoutSetEntity, ExerciseType>?>(null) }
@@ -1252,25 +1317,12 @@ private fun FitNotesDayOverview(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Row 1: Companion + Title/PR + Primary CTA (never squeezes stats or Copy workout)
+                    // Row 1: Title/PR + Primary CTA (single continuous companion rides the bottom promenade rail)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (companionId != GymCompanionId.NONE) {
-                            GymCompanionBadge(
-                                companionId = companionId,
-                                mood = if (allTargetsMet || (!isToday && totalSets > 0)) {
-                                    CompanionMood.TARGET_DONE
-                                } else {
-                                    CompanionMood.IDLE
-                                },
-                                width = 44.dp,
-                                height = 44.dp,
-                                animate = isPageVisible,
-                            )
-                        }
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1347,28 +1399,55 @@ private fun FitNotesDayOverview(
                             modifier = Modifier.weight(1f),
                         )
                         if (totalSets > 0) {
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Row(
-                                modifier = Modifier
-                                    .heightIn(min = 34.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable(onClick = onCopyDayWorkout)
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Icon(
-                                    imageVector = RepsIcons.ContentCopy,
-                                    contentDescription = "Copy day workout",
-                                    tint = RepsColors.Accent,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Text(
-                                    text = "Copy workout",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = RepsColors.Accent,
-                                    maxLines = 1,
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 34.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onShareDayPoster)
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Share workout poster",
+                                        tint = RepsColors.Accent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "Poster",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = RepsColors.Accent,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 34.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onCopyDayWorkout)
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = RepsIcons.ContentCopy,
+                                        contentDescription = "Copy day workout",
+                                        tint = RepsColors.Accent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "Copy",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = RepsColors.Accent,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1749,6 +1828,7 @@ private fun GuidedSessionContent(
     onOpenExerciseNotes: (ExerciseEntity) -> Unit,
     onOpenPlateCalc: (Double, (Double) -> Unit) -> Unit,
     onCopyDayWorkout: () -> Unit,
+    onShareDayPoster: () -> Unit = {},
     onOpenFinishSheet: () -> Unit,
     onLogSet: (
         exerciseId: Long,
@@ -1760,6 +1840,7 @@ private fun GuidedSessionContent(
         comment: String?,
         onSaved: (isPr: Boolean) -> Unit,
     ) -> Unit,
+    onAfterSetSaved: (() -> Unit)? = null,
     onEditSet: (WorkoutSetEntity) -> Unit,
     onCommentSet: (WorkoutSetEntity) -> Unit,
     onDeleteSet: (WorkoutSetEntity) -> Unit,
@@ -2028,8 +2109,29 @@ private fun GuidedSessionContent(
                     onOpenExerciseNotes = { onOpenExerciseNotes(pageExercise) },
                     onOpenPlateCalc = onOpenPlateCalc,
                     onCopyDayWorkout = onCopyDayWorkout,
+                    onShareDayPoster = onShareDayPoster,
                     onOpenFinishSheet = onOpenFinishSheet,
-                    onLogSet = onLogSet,
+                    onLogSet = { exId, w, r, d, du, dur, c, cb ->
+                        val preCount = daySets.count { it.exercise.id == pageExercise.id }
+                        onLogSet(exId, w, r, d, du, dur, c) { isPr ->
+                            cb(isPr)
+                            val ssGroup = pageSlot.supersetGroup
+                            if (ssGroup != null) {
+                                val myCountAfter = preCount + 1
+                                val partnerIdx = queueEntries.indexOfFirst { (ex, sl) ->
+                                    ex.id != pageExercise.id &&
+                                        sl.supersetGroup == ssGroup &&
+                                        daySets.count { it.exercise.id == ex.id } < myCountAfter
+                                }
+                                if (partnerIdx >= 0) {
+                                    val partnerId = queueEntries[partnerIdx].first.id
+                                    selectedExerciseId = partnerId
+                                    onSelectExercise(partnerId)
+                                }
+                            }
+                        }
+                    },
+                    onAfterSetSaved = null,
                     onEditSet = onEditSet,
                     onCommentSet = onCommentSet,
                     onDeleteSet = onDeleteSet,
@@ -2240,6 +2342,7 @@ private fun ExerciseSessionWorkspace(
     onOpenExerciseNotes: () -> Unit,
     onOpenPlateCalc: (Double, (Double) -> Unit) -> Unit,
     onCopyDayWorkout: () -> Unit,
+    onShareDayPoster: () -> Unit = {},
     onOpenFinishSheet: () -> Unit,
     onLogSet: (
         exerciseId: Long,
@@ -2251,16 +2354,24 @@ private fun ExerciseSessionWorkspace(
         comment: String?,
         onSaved: (isPr: Boolean) -> Unit,
     ) -> Unit,
+    onAfterSetSaved: (() -> Unit)? = null,
     onEditSet: (WorkoutSetEntity) -> Unit,
     onCommentSet: (WorkoutSetEntity) -> Unit,
     onDeleteSet: (WorkoutSetEntity) -> Unit,
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val activePalette = LocalRepsPalette.current
+    val worldEvents = LocalWorldEventState.current
+    val director = LocalCompanionDirector.current
     val view = LocalView.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val companionId = LocalGymCompanionId.current
+    val activeExerciseStyle = remember(activeExercise.category, activeExercise.name) {
+        CompanionExerciseStyle.fromExercise(activeExercise.category, activeExercise.name)
+    }
 
     var companionBurstMood by remember(activeExercise.id, dateKey) { mutableStateOf<CompanionMood?>(null) }
     var companionBurstNonce by remember(activeExercise.id, dateKey) { mutableIntStateOf(0) }
@@ -2281,6 +2392,7 @@ private fun ExerciseSessionWorkspace(
     val todaySetsForActive = remember(daySets, activeExercise.id) {
         daySets.filter { it.exercise.id == activeExercise.id }.map { it.set }
     }
+    val latestSetTimestampMs = todaySetsForActive.lastOrNull()?.timestamp
     LaunchedEffect(todaySetsForActive.lastOrNull()?.id, pendingHighlight) {
         val pending = pendingHighlight ?: return@LaunchedEffect
         val latestId = todaySetsForActive.lastOrNull()?.id ?: return@LaunchedEffect
@@ -2322,6 +2434,15 @@ private fun ExerciseSessionWorkspace(
     }
     val priorTopLabel = remember(activeExercise, allSetsForActive, dateKey) {
         WorkoutAnalytics.buildPriorTopSetLabel(activeExercise, allSetsForActive, dateKey)
+    }
+    val beatLastCue = remember(activeExercise, allSetsForActive, dateKey, activeSlot.normalizedMaxReps, todaySetsForActive.size) {
+        WorkoutAnalytics.buildBeatLastCue(
+            exercise = activeExercise,
+            allSetsForExercise = allSetsForActive,
+            currentDate = dateKey,
+            targetRepsMax = activeSlot.normalizedMaxReps,
+            nextSetIndex = todaySetsForActive.size,
+        )
     }
     val seedSet = todaySetsForActive.lastOrNull() ?: priorSeedSet
 
@@ -2373,6 +2494,7 @@ private fun ExerciseSessionWorkspace(
 
     var showHistorySheet by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
     var headerMenuExpanded by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
+    var showQuickLogDialog by remember(activeExercise.id, dateKey) { mutableStateOf(false) }
     var contextSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
 
     val secondFieldFocus = remember(activeExercise.id, dateKey, activeExercise.type) { FocusRequester() }
@@ -2439,12 +2561,13 @@ private fun ExerciseSessionWorkspace(
             companionBurstMood = if (isPr) CompanionMood.PR_CELEBRATION else CompanionMood.LOGGED_SET
             companionBurstNonce++
             if (isPr) {
-                scope.launch {
-                    performConfirmHaptic()
-                    delay(90L)
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
+                RepsHaptics.performPrCelebration(context)
+                director.emit(CompanionEventKind.PR_HIT, exerciseStyle = activeExerciseStyle, worldEvents = worldEvents)
+            } else {
+                RepsHaptics.performSetSaved(context)
+                director.emit(CompanionEventKind.SET_LOGGED, exerciseStyle = activeExerciseStyle, worldEvents = worldEvents)
             }
+            onAfterSetSaved?.invoke()
         }
         val cleanDist = parsedDistance?.takeIf { it > 0.0 }
         when (activeExercise.type) {
@@ -2548,15 +2671,35 @@ private fun ExerciseSessionWorkspace(
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                         )
                     }
+                    activeSlot.formatSupersetLabel()?.let { ssLabel ->
+                        TabularText(
+                            text = ssLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = RepsColors.ChartBlue,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(RepsColors.ChartBlueSubtle)
+                                .border(1.dp, RepsColors.ChartBlue.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
                     val secondaryBits = listOfNotNull(
-                        if (targetLabel == null || priorTopLabel == null) activeExercise.category else null,
-                        priorTopLabel,
+                        if (targetLabel == null || (priorTopLabel == null && beatLastCue == null)) activeExercise.category else null,
+                        beatLastCue?.lastSummary ?: priorTopLabel,
                     ).joinToString(" · ")
                     if (secondaryBits.isNotEmpty()) {
                         TabularText(
                             text = secondaryBits,
                             style = MaterialTheme.typography.bodySmall,
                             color = RepsColors.TextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                    if (beatLastCue != null) {
+                        TabularText(
+                            text = "· ${beatLastCue.nextTarget}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (beatLastCue.alreadyBeatenToday) RepsColors.Gain else RepsColors.Accent,
                             maxLines = 1,
                         )
                     }
@@ -2701,6 +2844,15 @@ private fun ExerciseSessionWorkspace(
                                 },
                             )
                         }
+                        if (activeExercise.type == ExerciseType.WEIGHT_REPS || activeExercise.type == ExerciseType.BODYWEIGHT_REPS) {
+                            DropdownMenuItem(
+                                text = { Text("Quick Log (Voice / Text)") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    showQuickLogDialog = true
+                                },
+                            )
+                        }
                         if (daySets.isNotEmpty()) {
                             HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                             DropdownMenuItem(
@@ -2708,6 +2860,13 @@ private fun ExerciseSessionWorkspace(
                                 onClick = {
                                     headerMenuExpanded = false
                                     onCopyDayWorkout()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share Workout Poster") },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onShareDayPoster()
                                 },
                             )
                         }
@@ -2740,9 +2899,22 @@ private fun ExerciseSessionWorkspace(
                     LabeledNumericBox(
                         label = "Weight (kg)",
                         value = weightText,
-                        onValueChange = {
+                        onValueChange = { raw ->
                             hasUserEditedInputs = true
-                            weightText = it
+                            // Auto-split shorthand ("80x12", "85 for 8") only on multi-char paste so incremental
+                            // typing ("80 1" -> "2") never splits mid-number and corrupts Weight into 802 kg.
+                            val isMultiCharPaste = raw.length - weightText.length >= 3
+                            val quick = if (isMultiCharPaste && raw.any { ch -> ch == 'x' || ch == 'X' || ch == '×' || ch == '*' || ch == ' ' || ch.isLetter() }) {
+                                WorkoutAnalytics.parseQuickSetInput(raw, seedSet?.weightKg, seedSet?.reps)
+                            } else {
+                                null
+                            }
+                            if (quick != null && quick.weightKg != null) {
+                                weightText = formatKgCompact(quick.weightKg)
+                                repsText = quick.reps.toString()
+                            } else {
+                                weightText = raw
+                            }
                         },
                         isError = weightText.isNotBlank() && parsedWeight == null,
                         keyboardOptions = KeyboardOptions(
@@ -2984,6 +3156,8 @@ private fun ExerciseSessionWorkspace(
                                 width = 44.dp,
                                 height = 44.dp,
                                 animate = isPageVisible,
+                                exerciseStyle = activeExerciseStyle,
+                                lastSetTimestampMs = latestSetTimestampMs,
                             )
                         }
                     }
@@ -3051,6 +3225,8 @@ private fun ExerciseSessionWorkspace(
                                     width = 40.dp,
                                     height = 40.dp,
                                     animate = isPageVisible,
+                                    exerciseStyle = activeExerciseStyle,
+                                    lastSetTimestampMs = latestSetTimestampMs,
                                 )
                             }
                         }
@@ -3160,6 +3336,109 @@ private fun ExerciseSessionWorkspace(
             onOpenFullStats = {
                 showHistorySheet = false
                 onOpenExerciseStats()
+            },
+        )
+    }
+
+    if (showQuickLogDialog) {
+        var quickText by remember(activeExercise.id, dateKey) { mutableStateOf("") }
+        val parsed = remember(quickText, seedSet) {
+            WorkoutAnalytics.parseQuickSetInput(
+                raw = quickText,
+                lastWeightKg = seedSet?.weightKg,
+                lastReps = seedSet?.reps,
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showQuickLogDialog = false },
+            containerColor = RepsColors.Surface,
+            title = { Text("Quick Log · ${activeExercise.name}", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Type or dictate via keyboard mic (e.g. \"82.5 for 8\", \"100x5\", or \"same\").",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RepsColors.TextSecondary,
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = quickText,
+                        onValueChange = { quickText = it.take(40) },
+                        placeholder = { Text("82.5 for 8", style = MaterialTheme.typography.bodyMedium) },
+                        singleLine = true,
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RepsColors.Accent,
+                            unfocusedBorderColor = RepsColors.BorderStrong,
+                            focusedContainerColor = RepsColors.InputSurface,
+                            unfocusedContainerColor = RepsColors.InputSurface,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val missingWeightForWeightedLift = parsed != null &&
+                        activeExercise.type == ExerciseType.WEIGHT_REPS &&
+                        (parsed.weightKg == null || parsed.weightKg < 0.0)
+                    if (missingWeightForWeightedLift) {
+                        Text(
+                            text = "Include weight in kg for weighted lifts (e.g. 60 for 12).",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.Alert,
+                        )
+                    } else if (parsed != null) {
+                        val preview = if (parsed.weightKg != null && parsed.weightKg > 0.0) {
+                            "${formatKgCompact(parsed.weightKg)} kg × ${parsed.reps}"
+                        } else {
+                            "BW × ${parsed.reps}"
+                        }
+                        TabularText(
+                            text = "Ready: $preview",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = RepsColors.Gain,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                val missingWeightForWeightedLift = parsed != null &&
+                    activeExercise.type == ExerciseType.WEIGHT_REPS &&
+                    (parsed.weightKg == null || parsed.weightKg < 0.0)
+                val canSubmitQuickLog = parsed != null && !missingWeightForWeightedLift && !isLoggingSet
+                TextButton(
+                    enabled = canSubmitQuickLog,
+                    onClick = {
+                        val p = parsed ?: return@TextButton
+                        val baselineLastId = todaySetsForActive.lastOrNull()?.id
+                        val logWeight = if (activeExercise.type == ExerciseType.BODYWEIGHT_REPS) (p.weightKg ?: 0.0) else p.weightKg
+                        if (activeExercise.type == ExerciseType.WEIGHT_REPS && (logWeight == null || logWeight < 0.0)) return@TextButton
+                        showQuickLogDialog = false
+                        performConfirmHaptic()
+                        onLogSet(
+                            activeExercise.id,
+                            logWeight,
+                            p.reps,
+                            null,
+                            null,
+                            null,
+                            null,
+                        ) { isPr ->
+                            hasUserEditedInputs = false
+                            pendingHighlight = baselineLastId to isPr
+                            companionBurstMood = if (isPr) CompanionMood.PR_CELEBRATION else CompanionMood.LOGGED_SET
+                            companionBurstNonce++
+                            if (isPr) {
+                                RepsHaptics.performPrCelebration(context)
+                                director.emit(CompanionEventKind.PR_HIT, exerciseStyle = activeExerciseStyle, worldEvents = worldEvents)
+                            } else {
+                                RepsHaptics.performSetSaved(context)
+                                director.emit(CompanionEventKind.SET_LOGGED, exerciseStyle = activeExerciseStyle, worldEvents = worldEvents)
+                            }
+                            onAfterSetSaved?.invoke()
+                        }
+                    },
+                ) {
+                    Text("Log Set", color = if (canSubmitQuickLog) RepsColors.Accent else RepsColors.TextMuted)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuickLogDialog = false }) { Text("Cancel") }
             },
         )
     }
@@ -3344,11 +3623,19 @@ private fun EmptyDayState(
     val shortDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val haptic = LocalHapticFeedback.current
     val companionId = LocalGymCompanionId.current
+    val worldEvents = LocalWorldEventState.current
     var contextTemplate by remember { mutableStateOf<TemplateWithExercises?>(null) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures { pos ->
+                    if (size.width > 0 && size.height > 0) {
+                        worldEvents.triggerTouchRipple(Offset(pos.x / size.width, pos.y / size.height))
+                    }
+                }
+            }
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -57,6 +57,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -272,9 +273,11 @@ fun BodySyncScreen(
         bodyMetrics.filter { it.weightKg != null || it.waistCm != null }.asReversed()
     }
 
+    val worldEvents = com.cutstepssync.ui.theme.LocalWorldEventState.current
     Column(
         modifier = modifier
             .fillMaxSize()
+            .nestedScroll(worldEvents.scrollConnection)
             .clearFocusOnTap()
             .background(RepsColors.ScreenBackground)
             .verticalScroll(rememberScrollState())
@@ -346,6 +349,14 @@ fun BodySyncScreen(
                 if (hasBodySaved && !isDirty && !hasInvalidInput) {
                     Text("Saved", style = MaterialTheme.typography.labelMedium, color = RepsColors.Gain)
                 }
+            }
+            if (persistedSyncState?.sheetWeightPullEnabled == true) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Weight synced from Sheet · manual edits here stay local",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RepsColors.TextSecondary,
+                )
             }
             Spacer(modifier = Modifier.height(10.dp))
 

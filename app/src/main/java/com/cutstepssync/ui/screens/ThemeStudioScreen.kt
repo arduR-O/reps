@@ -3,9 +3,12 @@ package com.cutstepssync.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,10 +27,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,7 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -53,10 +65,20 @@ import com.cutstepssync.ui.components.FlatPrTag
 import com.cutstepssync.ui.components.RepsSegmentedControl
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.theme.AmbientThemeBackdrop
+import com.cutstepssync.ui.theme.CircadianClock
+import com.cutstepssync.ui.theme.CircadianPhase
+import com.cutstepssync.ui.theme.WeatherAtmosphere
+import com.cutstepssync.ui.theme.CompanionCosmeticId
+import com.cutstepssync.ui.theme.CompanionEventKind
+import com.cutstepssync.ui.theme.CompanionExerciseStyle
+import com.cutstepssync.ui.theme.CompanionMilestoneStatus
 import com.cutstepssync.ui.theme.CompanionMood
 import com.cutstepssync.ui.theme.GymCompanionBadge
 import com.cutstepssync.ui.theme.GymCompanionId
+import com.cutstepssync.ui.theme.LocalCompanionDirector
+import com.cutstepssync.ui.theme.LocalWorldEventState
 import com.cutstepssync.ui.theme.RepsColors
+import com.cutstepssync.ui.theme.RepsHaptics
 import com.cutstepssync.ui.theme.RepsPalette
 import com.cutstepssync.ui.theme.RepsPaletteId
 import com.cutstepssync.ui.theme.RepsPalettes
@@ -64,6 +86,7 @@ import com.cutstepssync.ui.theme.RepsThemeCategory
 import com.cutstepssync.ui.theme.ThemeMotionLevel
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ThemeStudioScreen(
     activePaletteId: RepsPaletteId,
@@ -72,25 +95,91 @@ fun ThemeStudioScreen(
     onSelectPalette: (RepsPaletteId) -> Unit,
     onSelectMotionLevel: (ThemeMotionLevel) -> Unit,
     onSelectCompanion: (GymCompanionId) -> Unit,
+    activeCosmeticId: CompanionCosmeticId = CompanionCosmeticId.NONE,
+    milestoneStatus: CompanionMilestoneStatus? = null,
+    onSelectCosmetic: (CompanionCosmeticId) -> Unit = {},
+    gyroParallaxEnabled: Boolean = false,
+    onToggleGyroParallax: (Boolean) -> Unit = {},
+    circadianSkyEnabled: Boolean = false,
+    onToggleCircadianSky: (Boolean) -> Unit = {},
+    liveWeatherCity: String = "",
+    cachedWeatherAtmosphere: WeatherAtmosphere = WeatherAtmosphere.CLEAR,
+    cachedWeatherTempC: Float? = null,
+    onSaveWeatherCity: (String) -> Unit = {},
     onResetAppearance: (() -> Unit)? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val activePalette = RepsPalettes.forId(activePaletteId)
+    val worldEvents = LocalWorldEventState.current
+    val director = LocalCompanionDirector.current
+    val activePalette = remember(activePaletteId) {
+        RepsPalettes.forId(activePaletteId)
+    }
     var selectedCategory by rememberSaveable { mutableStateOf(RepsThemeCategory.ALL) }
     var previewMood by remember { mutableStateOf(CompanionMood.IDLE) }
+    var previewExerciseStyle by remember { mutableStateOf(CompanionExerciseStyle.BENCH) }
     var previewTriggerNonce by remember { mutableIntStateOf(0) }
+    var previewWalkNonce by remember { mutableIntStateOf(0) }
+    var isPreviewWalking by remember { mutableStateOf(false) }
+    var previewCircadianOverride by remember { mutableStateOf<CircadianPhase?>(null) }
+    var weatherCityDraft by remember(liveWeatherCity) { mutableStateOf(liveWeatherCity) }
+    var lastSelectedCompanion by rememberSaveable {
+        mutableStateOf(
+            if (activeCompanionId != GymCompanionId.NONE) activeCompanionId.id else GymCompanionId.IRON_CAT.id,
+        )
+    }
+    LaunchedEffect(activeCompanionId) {
+        if (activeCompanionId != GymCompanionId.NONE) {
+            lastSelectedCompanion = activeCompanionId.id
+        }
+    }
+
+    // Apply live or previewed circadian state immediately onto the Theme Studio preview stage!
+    androidx.compose.runtime.DisposableEffect(previewCircadianOverride, circadianSkyEnabled) {
+        val overridePhase = previewCircadianOverride
+        if (overridePhase != null) {
+            val st = CircadianClock.previewFor(overridePhase)
+            worldEvents.circadianWarmth = st.warmthFactor
+            worldEvents.circadianNight = st.nightDepth
+        } else if (circadianSkyEnabled) {
+            val st = CircadianClock.compute()
+            worldEvents.circadianWarmth = st.warmthFactor
+            worldEvents.circadianNight = st.nightDepth
+        } else {
+            worldEvents.circadianWarmth = 0f
+            worldEvents.circadianNight = 0f
+        }
+        onDispose {
+            if (circadianSkyEnabled) {
+                val st = CircadianClock.compute()
+                worldEvents.circadianWarmth = st.warmthFactor
+                worldEvents.circadianNight = st.nightDepth
+            } else {
+                worldEvents.circadianWarmth = 0f
+                worldEvents.circadianNight = 0f
+            }
+        }
+    }
 
     LaunchedEffect(previewTriggerNonce) {
         if (previewTriggerNonce > 0) {
-            delay(1600L)
+            delay(1800L)
             previewMood = CompanionMood.IDLE
         }
     }
 
+    LaunchedEffect(previewWalkNonce) {
+        if (previewWalkNonce > 0) {
+            isPreviewWalking = true
+            delay(1700L)
+            isPreviewWalking = false
+        }
+    }
+
     val filteredThemePairs = remember(selectedCategory) {
-        RepsPaletteId.entries
+        RepsPaletteId.CURATED_ENTRIES
             .filter { it.matchesCategory(selectedCategory) }
             .chunked(2)
     }
@@ -99,10 +188,15 @@ fun ThemeStudioScreen(
         GymCompanionId.entries.filter { it != GymCompanionId.NONE }
     }
 
-    // Only count motionLevel as customized when an animated theme is actually active
+    val isAnimatedActive = activePaletteId.isAnimated
+
     val isCustomized = activePaletteId != RepsPaletteId.CARBON ||
         activeCompanionId != GymCompanionId.NONE ||
-        (activePaletteId.isAnimated && activeMotionLevel != ThemeMotionLevel.SUBTLE)
+        activeCosmeticId != CompanionCosmeticId.NONE ||
+        gyroParallaxEnabled ||
+        circadianSkyEnabled ||
+        liveWeatherCity.isNotBlank() ||
+        (isAnimatedActive && activeMotionLevel != ThemeMotionLevel.SUBTLE)
 
     Column(
         modifier = modifier
@@ -145,7 +239,11 @@ fun ThemeStudioScreen(
                         } else {
                             onSelectPalette(RepsPaletteId.CARBON)
                             onSelectCompanion(GymCompanionId.NONE)
+                            onSelectCosmetic(CompanionCosmeticId.NONE)
                             onSelectMotionLevel(ThemeMotionLevel.SUBTLE)
+                            onToggleGyroParallax(false)
+                            onToggleCircadianSky(false)
+                            onSaveWeatherCity("")
                         }
                     },
                 ) {
@@ -170,21 +268,37 @@ fun ThemeStudioScreen(
                     palette = activePalette,
                     motionLevel = activeMotionLevel,
                     companionId = activeCompanionId,
+                    cosmeticId = activeCosmeticId,
                     mood = previewMood,
-                    onTestSet = {
+                    exerciseStyle = previewExerciseStyle,
+                    forceWalkingPreview = isPreviewWalking,
+                    showReactiveButtons = isAnimatedActive || activeCompanionId != GymCompanionId.NONE,
+                    onStageTap = { frac ->
+                        worldEvents.triggerTouchRipple(frac)
+                    },
+                    onTestWalk = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        previewMood = CompanionMood.IDLE
+                        previewWalkNonce++
+                    },
+                    onTestSet = {
+                        RepsHaptics.performSetSaved(context)
+                        val styles = CompanionExerciseStyle.entries
+                        previewExerciseStyle = styles[(previewExerciseStyle.ordinal + 1) % styles.size]
                         previewMood = CompanionMood.LOGGED_SET
+                        director.emit(CompanionEventKind.SET_LOGGED, exerciseStyle = previewExerciseStyle, worldEvents = worldEvents)
                         previewTriggerNonce++
                     },
                     onTestPr = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        RepsHaptics.performPrCelebration(context)
                         previewMood = CompanionMood.PR_CELEBRATION
+                        director.emit(CompanionEventKind.PR_HIT, worldEvents = worldEvents)
                         previewTriggerNonce++
                     },
                 )
             }
 
-            // 5-up Pixel Companion Strip sits directly under live preview so toggling Off <-> pet never jumps the strip
+            // 5-up Pixel Companion Strip + Earned Milestone Gear
             item(key = "companion_strip") {
                 FlatCard(contentPadding = PaddingValues(12.dp)) {
                     Row(
@@ -210,31 +324,28 @@ fun ThemeStudioScreen(
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        val isOff = activeCompanionId == GymCompanionId.NONE
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isOff) RepsColors.AccentSubtle else RepsColors.Canvas.copy(alpha = 0.72f))
-                                .border(
-                                    width = if (isOff) 1.25.dp else 1.dp,
-                                    color = if (isOff) RepsColors.Accent else RepsColors.Border,
-                                    shape = RoundedCornerShape(8.dp),
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val isCompanionOn = activeCompanionId != GymCompanionId.NONE
+                        Switch(
+                            checked = isCompanionOn,
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (enabled) {
+                                    val restored = GymCompanionId.fromId(lastSelectedCompanion)
+                                        .takeIf { it != GymCompanionId.NONE }
+                                        ?: GymCompanionId.IRON_CAT
+                                    onSelectCompanion(restored)
+                                } else {
                                     onSelectCompanion(GymCompanionId.NONE)
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Off",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (isOff) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = if (isOff) RepsColors.Accent else RepsColors.TextSecondary,
-                            )
-                        }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RepsColors.OnAccent,
+                                checkedTrackColor = RepsColors.Accent,
+                                uncheckedThumbColor = RepsColors.TextMuted,
+                                uncheckedTrackColor = RepsColors.Canvas,
+                                uncheckedBorderColor = RepsColors.BorderStrong,
+                            ),
+                        )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
@@ -254,22 +365,23 @@ fun ThemeStudioScreen(
                                         shape = RoundedCornerShape(10.dp),
                                     )
                                     .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        RepsHaptics.performPetTap(context)
                                         onSelectCompanion(comp)
                                     }
                                     .padding(horizontal = 3.dp, vertical = 7.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                // Base pixel portrait (theme accessories appear live on the stage preview above)
                                 GymCompanionBadge(
                                     companionId = comp,
-                                    mood = if (selected) previewMood else CompanionMood.IDLE,
+                                    mood = CompanionMood.IDLE,
                                     width = 42.dp,
                                     height = 42.dp,
                                     animate = false,
                                     showThemeAccessory = false,
                                     clickable = false,
+                                    registerAsInlineAnchor = false,
+                                    cosmeticId = CompanionCosmeticId.NONE,
                                 )
                                 Text(
                                     text = comp.shortLabel,
@@ -283,11 +395,125 @@ fun ThemeStudioScreen(
                             }
                         }
                     }
+
+                    // Retroactive Milestone Gear strip (only shown when a companion is active)
+                    if (activeCompanionId != GymCompanionId.NONE) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val unlockedSet = milestoneStatus?.unlocked ?: setOf(CompanionCosmeticId.NONE)
+                        val totalUnlockable = CompanionCosmeticId.entries.count { it != CompanionCosmeticId.NONE }
+                        val unlockedCount = unlockedSet.count { it != CompanionCosmeticId.NONE }
+                        val gearHeaderSummary = if (activeCosmeticId != CompanionCosmeticId.NONE) {
+                            milestoneStatus?.progressLabel(activeCosmeticId) ?: "$unlockedCount of $totalUnlockable unlocked"
+                        } else if (unlockedCount == totalUnlockable) {
+                            "All $totalUnlockable unlocked ✓"
+                        } else {
+                            "$unlockedCount of $totalUnlockable unlocked"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Milestone Gear",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RepsColors.TextPrimary,
+                            )
+                            Text(
+                                text = gearHeaderSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RepsColors.TextSecondary,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val orderedGear = remember(unlockedSet) {
+                            listOf(CompanionCosmeticId.NONE) +
+                                CompanionCosmeticId.entries
+                                    .filter { it != CompanionCosmeticId.NONE }
+                                    .sortedByDescending { it in unlockedSet }
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            orderedGear.forEach { gear ->
+                                val unlocked = gear in unlockedSet
+                                val selected = gear == activeCosmeticId
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            when {
+                                                selected -> RepsColors.AccentSubtle
+                                                unlocked -> RepsColors.Canvas.copy(alpha = 0.72f)
+                                                else -> RepsColors.Canvas.copy(alpha = 0.38f)
+                                            },
+                                        )
+                                        .border(
+                                            width = if (selected) 1.25.dp else 1.dp,
+                                            color = when {
+                                                selected -> RepsColors.Accent
+                                                unlocked -> RepsColors.Border
+                                                else -> RepsColors.Border.copy(alpha = 0.55f)
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable(enabled = unlocked) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectCosmetic(gear)
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (!unlocked) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = "Locked",
+                                            tint = RepsColors.TextMuted,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = gear.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = when {
+                                                selected -> RepsColors.Accent
+                                                unlocked -> RepsColors.TextPrimary
+                                                else -> RepsColors.TextMuted
+                                            },
+                                        )
+                                        Text(
+                                            text = when {
+                                                gear == CompanionCosmeticId.NONE -> "Default"
+                                                selected -> "Equipped"
+                                                unlocked -> "Unlocked"
+                                                else -> gear.requirementLabel
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            color = if (selected) RepsColors.Accent.copy(alpha = 0.85f) else RepsColors.TextMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            // Motion Intensity card shown whenever an animated theme OR gym companion is active
-            if (activePaletteId.isAnimated || activeCompanionId != GymCompanionId.NONE) {
+            // Motion & 3D Depth Parallax card
+            if (isAnimatedActive || activeCompanionId != GymCompanionId.NONE) {
                 item(key = "motion_control") {
                     FlatCard(contentPadding = PaddingValues(12.dp)) {
                         Row(
@@ -301,7 +527,7 @@ fun ThemeStudioScreen(
                                 color = RepsColors.TextPrimary,
                             )
                             Text(
-                                text = if (activePaletteId.isAnimated) activePaletteId.label else activeCompanionId.label,
+                                text = if (isAnimatedActive) activePaletteId.label else activeCompanionId.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = RepsColors.TextSecondary,
                                 textAlign = TextAlign.End,
@@ -317,6 +543,201 @@ fun ThemeStudioScreen(
                             labelFor = { it.label },
                             onSelect = onSelectMotionLevel,
                         )
+                        if (isAnimatedActive && activeMotionLevel != ThemeMotionLevel.OFF) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleGyroParallax(!gyroParallaxEnabled)
+                                    },
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = "3D Tilt Parallax",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RepsColors.TextPrimary,
+                                    )
+                                    Text(
+                                        text = "Gyroscope depth shift · zero battery when off",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RepsColors.TextSecondary,
+                                    )
+                                }
+                                Switch(
+                                    checked = gyroParallaxEnabled,
+                                    onCheckedChange = { enabled ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleGyroParallax(enabled)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = RepsColors.OnAccent,
+                                        checkedTrackColor = RepsColors.Accent,
+                                        uncheckedThumbColor = RepsColors.TextMuted,
+                                        uncheckedTrackColor = RepsColors.Canvas,
+                                        uncheckedBorderColor = RepsColors.BorderStrong,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Real-Time Circadian Sky & Zero-Permission Live Weather Coupling (opt-in!)
+            item(key = "circadian_weather_control") {
+                FlatCard(contentPadding = PaddingValues(12.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val next = !circadianSkyEnabled
+                                if (!next) previewCircadianOverride = null
+                                onToggleCircadianSky(next)
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "Live Circadian Sky",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RepsColors.TextPrimary,
+                            )
+                            Text(
+                                text = "Dawn, Golden Hour & midnight lighting from local clock",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RepsColors.TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = circadianSkyEnabled,
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (!enabled) previewCircadianOverride = null
+                                onToggleCircadianSky(enabled)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RepsColors.OnAccent,
+                                checkedTrackColor = RepsColors.Accent,
+                                uncheckedThumbColor = RepsColors.TextMuted,
+                                uncheckedTrackColor = RepsColors.Canvas,
+                                uncheckedBorderColor = RepsColors.BorderStrong,
+                            ),
+                        )
+                    }
+                    if (circadianSkyEnabled) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(null to "Live", CircadianPhase.DAWN to "Dawn", CircadianPhase.GOLDEN_HOUR to "Golden", CircadianPhase.NIGHT to "Night")
+                                .forEach { (phase, label) ->
+                                    val sel = previewCircadianOverride == phase
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 32.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(if (sel) RepsColors.AccentSubtle else RepsColors.Canvas)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (sel) RepsColors.Accent else RepsColors.Border,
+                                                shape = RoundedCornerShape(7.dp),
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                previewCircadianOverride = phase
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (sel) RepsColors.Accent else RepsColors.TextSecondary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Live Weather Sky (Optional)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RepsColors.TextPrimary,
+                        )
+                        if (liveWeatherCity.isNotBlank()) {
+                            val tempDesc = cachedWeatherTempC?.let { "${it.toInt()}°C · " }.orEmpty()
+                            Text(
+                                text = "$tempDesc${cachedWeatherAtmosphere.label}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = RepsColors.Accent,
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Zero location permissions · city syncs rain/snow mist (3h cache)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RepsColors.TextSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = weatherCityDraft,
+                            onValueChange = { weatherCityDraft = it.take(40) },
+                            placeholder = { Text("City (e.g. Bengaluru)", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = RepsColors.TextPrimary),
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RepsColors.Accent,
+                                unfocusedBorderColor = RepsColors.BorderStrong,
+                                focusedContainerColor = RepsColors.InputSurface,
+                                unfocusedContainerColor = RepsColors.InputSurface,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(RepsColors.AccentSubtle)
+                                .border(1.dp, RepsColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSaveWeatherCity(weatherCityDraft.trim())
+                                }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (weatherCityDraft.isBlank() && liveWeatherCity.isNotBlank()) "Clear" else "Sync",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = RepsColors.Accent,
+                            )
+                        }
                     }
                 }
             }
@@ -328,7 +749,7 @@ fun ThemeStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(RepsThemeCategory.entries, key = { it.name }) { cat ->
-                        val count = RepsPaletteId.entries.count { it.matchesCategory(cat) }
+                        val count = RepsPaletteId.CURATED_ENTRIES.count { it.matchesCategory(cat) }
                         FlatFilterChip(
                             label = "${cat.label} ($count)",
                             selected = selectedCategory == cat,
@@ -338,7 +759,7 @@ fun ThemeStudioScreen(
                 }
             }
 
-            // 2-column living-world gallery grid (static thumbnails -> zero offscreen clocks)
+            // 2-column living-world gallery grid (12 curated themes; static thumbnails -> zero offscreen clocks)
             items(
                 items = filteredThemePairs,
                 key = { pair -> pair.joinToString("_") { it.id } },
@@ -376,18 +797,32 @@ private fun LiveThemePreviewCard(
     palette: RepsPalette,
     motionLevel: ThemeMotionLevel,
     companionId: GymCompanionId,
+    cosmeticId: CompanionCosmeticId,
     mood: CompanionMood,
+    exerciseStyle: CompanionExerciseStyle,
+    forceWalkingPreview: Boolean,
+    showReactiveButtons: Boolean,
+    onStageTap: (Offset) -> Unit,
+    onTestWalk: () -> Unit,
     onTestSet: () -> Unit,
     onTestPr: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
+    val isTall = palette.id.isAnimated
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = if (palette.id.isAnimated) 186.dp else 132.dp)
+            .heightIn(min = if (isTall) 186.dp else 132.dp)
             .clip(shape)
             .background(palette.canvas)
-            .border(1.dp, palette.borderStrong, shape),
+            .border(1.dp, palette.borderStrong, shape)
+            .pointerInput(Unit) {
+                detectTapGestures { pos ->
+                    if (size.width > 0 && size.height > 0) {
+                        onStageTap(Offset(pos.x / size.width, pos.y / size.height))
+                    }
+                }
+            },
     ) {
         AmbientThemeBackdrop(
             palette = palette,
@@ -439,36 +874,39 @@ private fun LiveThemePreviewCard(
                         }
                         Text(
                             text = palette.id.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textMuted,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.textPrimary.copy(alpha = 0.88f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.surface.copy(alpha = if (palette.isLight) 0.78f else 0.68f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
                 }
                 if (companionId != GymCompanionId.NONE) {
-                    // Subtle frosted stage vignette keeps pet reactions & barbells razor-crisp over bright blossoms/moons
                     Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.surface.copy(alpha = if (palette.isLight) 0.78f else 0.74f))
-                            .border(0.75.dp, palette.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
-                            .padding(3.dp),
+                        modifier = Modifier.padding(top = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         GymCompanionBadge(
                             companionId = companionId,
                             mood = mood,
-                            width = 58.dp,
-                            height = 58.dp,
+                            width = 56.dp,
+                            height = 60.dp,
                             showThemeAccessory = true,
+                            exerciseStyle = exerciseStyle,
+                            cosmeticId = cosmeticId,
+                            wanderRange = 18.dp,
+                            forceWalkingPreview = forceWalkingPreview,
+                            registerAsInlineAnchor = false,
                         )
                     }
                 }
             }
 
-            if (palette.id.isAnimated) {
-                // Open window showing the active world's illustrated focal landmarks & motion
+            if (isTall) {
                 Spacer(modifier = Modifier.height(14.dp))
             }
 
@@ -496,11 +934,30 @@ private fun LiveThemePreviewCard(
                 )
             }
 
-            if (companionId != GymCompanionId.NONE) {
+            if (showReactiveButtons) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (companionId != GymCompanionId.NONE) {
+                        Box(
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.surface.copy(alpha = 0.90f))
+                                .border(1.dp, palette.borderStrong, RoundedCornerShape(8.dp))
+                                .clickable(onClick = onTestWalk)
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Walk",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textPrimary,
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -579,7 +1036,6 @@ private fun ThemeSwatchCard(
                 modifier = Modifier.matchParentSize(),
             )
             if (isClassicStatic) {
-                // Distinct surface & input preview strip so Carbon and Pitch OLED differentiate immediately
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -641,7 +1097,6 @@ private fun ThemeSwatchCard(
                     }
                 }
             } else {
-                // Compact translucent UI pill top-left so 80%+ of the illustrated world stays wide open
                 Row(
                     modifier = Modifier
                         .padding(6.dp)

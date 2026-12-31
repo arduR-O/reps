@@ -27,6 +27,30 @@ data class WebhookGenericResult(
     val isRetryable: Boolean = !isSuccessful && (httpCode == 0 || httpCode == 429 || httpCode >= 500),
 )
 
+data class PulledSheetBodyRow(
+    val date: String,
+    val weightKg: Double?,
+    val waistCm: Double?,
+    val caloriesKcal: Int?,
+    val proteinGrams: Double?,
+)
+
+data class WebhookBodyPullResult(
+    val httpCode: Int,
+    val isSuccessful: Boolean,
+    val rows: List<PulledSheetBodyRow>,
+    val responseSummary: String,
+    val isRetryable: Boolean = !isSuccessful && (httpCode == 0 || httpCode == 429 || httpCode >= 500),
+)
+
+private data class RawWebhookResponse(
+    val httpCode: Int,
+    val isSuccessful: Boolean,
+    val rawBody: String,
+    val summary: String,
+    val isRetryable: Boolean,
+)
+
 class WebhookClient(
     private val endpointUrlProvider: () -> String = { DEFAULT_ENDPOINT_URL },
     private val tokenProvider: () -> String = { DEFAULT_TOKEN },
@@ -82,40 +106,89 @@ class WebhookClient(
         sleepStart: String? = null,
         sleepEnd: String? = null,
         sleepSource: String? = null,
+        includeWeight: Boolean = true,
     ): WebhookGenericResult {
         val json = JSONObject()
             .put("token", tokenProvider())
             .put("type", "body")
             .put("date", date)
-            .put("weight", weightKg ?: JSONObject.NULL)
             .put("waist", waistCm ?: JSONObject.NULL)
             .put("sleep", sleepHours ?: JSONObject.NULL)
-        if (!weightTime.isNullOrBlank()) json.put("weightTime", weightTime)
+        if (includeWeight) {
+            json.put("weight", weightKg ?: JSONObject.NULL)
+            if (!weightTime.isNullOrBlank()) json.put("weightTime", weightTime)
+        }
         if (!sleepStart.isNullOrBlank()) json.put("sleepStart", sleepStart)
         if (!sleepEnd.isNullOrBlank()) json.put("sleepEnd", sleepEnd)
         if (!sleepSource.isNullOrBlank()) json.put("sleepSource", sleepSource)
         return postJson(json.toString())
     }
 
-    private fun postJson(payload: String): WebhookGenericResult {
-        val url = endpointUrlProvider().trim()
-        if (url.isEmpty()) {
-            return WebhookGenericResult(
-                httpCode = 0,
+    /**
+     * Pull recent daily weight, waist, and optional kcal/protein rows from the configured Sheet
+     * webhook (`type = "pull_body"`). Preserves full JSON body before summarizing for UI display.
+     */
+    fun pullBodyMetrics(daysBack: Int = 60): WebhookBodyPullResult {
+        val json = JSONObject()
+            .put("token", tokenProvider())
+            .put("type", "pull_body")
+            .put("days", daysBack.coerceIn(7, 365))
+            .toString()
+        val raw = postJsonRaw(json)
+        if (!raw.isSuccessful) {
+            return WebhookBodyPullResult(
+                httpCode = raw.httpCode,
                 isSuccessful = false,
-                responseBody = "Webhook not configured. Set URL and token in Settings -> Sync Webhook.",
+                rows = emptyList(),
+                responseSummary = raw.summary,
+                isRetryable = raw.isRetryable,
+            )
+        }
+        val parsed = parsePulledBodyRows(raw.rawBody)
+        if (parsed == null) {
+            return WebhookBodyPullResult(
+                httpCode = raw.httpCode,
+                isSuccessful = false,
+                rows = emptyList(),
+                responseSummary = "Webhook did not return rows (update Apps Script with pull_body handler).",
                 isRetryable = false,
             )
         }
-        val parsedUrl = url.toHttpUrlOrNull() ?: return WebhookGenericResult(
+        return WebhookBodyPullResult(
+            httpCode = raw.httpCode,
+            isSuccessful = true,
+            rows = parsed,
+            responseSummary = "Pulled ${parsed.size} day(s) from Sheet",
+            isRetryable = false,
+        )
+    }
+
+    private fun postJson(payload: String): WebhookGenericResult {
+        val raw = postJsonRaw(payload)
+        return WebhookGenericResult(
+            httpCode = raw.httpCode,
+            isSuccessful = raw.isSuccessful,
+            responseBody = raw.summary,
+            isRetryable = raw.isRetryable,
+        )
+    }
+
+    private fun postJsonRaw(payload: String): RawWebhookResponse {
+        val url = endpointUrlProvider().trim()
+        if (url.isEmpty()) {
+            val msg = "Webhook not configured. Set URL and token in Settings -> Sync Webhook."
+            return RawWebhookResponse(0, false, "", msg, false)
+        }
+        val parsedUrl = url.toHttpUrlOrNull() ?: return RawWebhookResponse(
             httpCode = 0,
             isSuccessful = false,
-            responseBody = "Invalid webhook URL.",
+            rawBody = "",
+            summary = "Invalid webhook URL.",
             isRetryable = false,
         )
 
         val maxAttempts = retryDelaysMs.size + 1
-        var lastResult: WebhookGenericResult? = null
+        var lastResult: RawWebhookResponse? = null
         var lastIoException: IOException? = null
 
         for (attempt in 0 until maxAttempts) {
@@ -145,7 +218,7 @@ class WebhookClient(
      * Follow Apps Script redirects explicitly so frontend router bounces back to `script.google.com/.../exec`
      * preserve POST (preventing `Script function not found: doGet`), while `/macros/echo` responses follow GET.
      */
-    private fun executeWithAppsScriptRedirects(initialUrl: HttpUrl, payload: String): WebhookGenericResult {
+    private fun executeWithAppsScriptRedirects(initialUrl: HttpUrl, payload: String): RawWebhookResponse {
         var currentUrl = initialUrl
         var sendAsPost = true
 
@@ -163,29 +236,31 @@ class WebhookClient(
                 if (code in REDIRECT_CODES && !location.isNullOrEmpty() && hop < MAX_REDIRECT_HOPS) {
                     val nextUrl = currentUrl.resolve(location)
                     if (nextUrl != null && !(currentUrl.isHttps && !nextUrl.isHttps)) {
-                        sendAsPost = shouldPreservePostOnRedirect(code, nextUrl)
+                        sendAsPost = shouldPreservePostOnRedirect(code, nextUrl, sourceUrl = currentUrl)
                         currentUrl = nextUrl
                         return@use
                     }
                 }
 
-                val rawBody = response.body?.string().orEmpty().trim()
+                val rawBody = readBoundedBody(response.body, MAX_RESPONSE_BYTES).trim()
                 val accepted = response.isSuccessful && isResponseBodyAccepted(rawBody)
                 val summary = summarizeResponseBody(rawBody)
                 val retryable = !accepted && isRetryableFailure(code, rawBody)
-                return WebhookGenericResult(
+                return RawWebhookResponse(
                     httpCode = code,
                     isSuccessful = accepted,
-                    responseBody = summary,
+                    rawBody = rawBody,
+                    summary = summary,
                     isRetryable = retryable,
                 )
             }
         }
 
-        return WebhookGenericResult(
+        return RawWebhookResponse(
             httpCode = 0,
             isSuccessful = false,
-            responseBody = "Too many redirects from webhook endpoint.",
+            rawBody = "",
+            summary = "Too many redirects from webhook endpoint.",
             isRetryable = true,
         )
     }
@@ -197,10 +272,30 @@ class WebhookClient(
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private const val MAX_REDIRECT_HOPS = 5
         private const val MAX_DISPLAY_BODY_CHARS = 240
+        private const val MAX_RESPONSE_BYTES = 2L * 1024L * 1024L
         val DEFAULT_RETRY_DELAYS_MS: List<Long> = listOf(1200L, 2800L)
 
-        internal fun shouldPreservePostOnRedirect(statusCode: Int, targetUrl: HttpUrl): Boolean {
-            if (statusCode == 307 || statusCode == 308) return true
+        internal fun readBoundedBody(body: okhttp3.ResponseBody?, maxBytes: Long): String {
+            if (body == null) return ""
+            val source = body.source()
+            val out = okio.Buffer()
+            var remaining = maxBytes
+            while (remaining > 0L) {
+                val read = source.read(out, minOf(8192L, remaining))
+                if (read == -1L) break
+                remaining -= read
+            }
+            return out.readUtf8()
+        }
+
+        internal fun shouldPreservePostOnRedirect(
+            statusCode: Int,
+            targetUrl: HttpUrl,
+            sourceUrl: HttpUrl? = null,
+        ): Boolean {
+            if (statusCode == 307 || statusCode == 308) {
+                return sourceUrl == null || targetUrl.host.equals(sourceUrl.host, ignoreCase = true)
+            }
             val host = targetUrl.host.lowercase()
             val path = targetUrl.encodedPath.lowercase()
             if (host == "script.googleusercontent.com" || path.contains("/macros/echo")) {
@@ -214,14 +309,15 @@ class WebhookClient(
 
         /**
          * Apps Script web apps return HTTP 200 even on auth failures, runtime exceptions, or HTML error pages.
-         * Reject HTML error pages or JSON bodies with `ok == false`, `status == "error"`, or a non-empty `error`.
+         * Reject HTML error pages, truncated/malformed JSON, or JSON bodies with `ok == false`,
+         * `status == "error"`, or a non-empty `error`.
          */
         internal fun isResponseBodyAccepted(rawBody: String): Boolean {
             val trimmed = rawBody.trim()
             if (trimmed.isEmpty()) return true
             if (looksLikeHtml(trimmed)) return false
             if (trimmed.startsWith("{")) {
-                val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return true
+                val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return false
                 if (obj.has("ok") && !obj.optBoolean("ok", true)) return false
                 if (obj.optString("status", "").equals("error", ignoreCase = true)) return false
                 val err = obj.opt("error")
@@ -234,9 +330,11 @@ class WebhookClient(
 
         internal fun isRetryableFailure(httpCode: Int, rawBody: String): Boolean {
             if (httpCode == 0 || httpCode == 408 || httpCode == 429 || httpCode >= 500) return true
-            val lower = rawBody.lowercase()
+            val trimmed = rawBody.trim()
+            val lower = trimmed.lowercase()
             if (lower.contains("unauthorized") || lower.contains("invalid token")) return false
-            if (looksLikeHtml(rawBody)) return true
+            if (looksLikeHtml(trimmed)) return true
+            if (trimmed.startsWith("{") && runCatching { JSONObject(trimmed) }.isFailure) return true
             if (lower.contains("lock") && lower.contains("timeout")) return true
             if (lower.contains("service invoked too many times") || lower.contains("temporarily unavailable")) return true
             return false
@@ -313,6 +411,48 @@ class WebhookClient(
             .replace("&gt;", ">")
             .replace(Regex("\\s+"), " ")
             .trim()
+
+        /** Parse `pull_body` JSON payload `{ ok: true, rows: [...] }` tolerating Sheet header variants. */
+        internal fun parsePulledBodyRows(rawBody: String): List<PulledSheetBodyRow>? {
+            val trimmed = rawBody.trim()
+            if (!trimmed.startsWith("{")) return null
+            val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+            if (!obj.has("rows")) return null
+            val arr = obj.optJSONArray("rows") ?: return emptyList()
+            val out = ArrayList<PulledSheetBodyRow>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val dateStr = item.optString("date", "").trim()
+                val validDate = runCatching { LocalDate.parse(dateStr).toString() }.getOrNull() ?: continue
+                val weight = optPositiveDouble(item, "weight_kg", "weight", "Weight (kg)")
+                    ?.takeIf { it in 20.0..350.0 }
+                val waist = optPositiveDouble(item, "waist_cm", "waist", "Waist (cm)")
+                    ?.takeIf { it in 35.0..250.0 }
+                val kcal = optPositiveDouble(item, "calories", "kcal", "calories_kcal")
+                    ?.takeIf { it in 300.0..12000.0 }
+                    ?.toInt()
+                val protein = optPositiveDouble(item, "protein_g", "protein", "Protein")
+                    ?.takeIf { it in 5.0..500.0 }
+                if (weight != null || waist != null || kcal != null || protein != null) {
+                    out.add(PulledSheetBodyRow(validDate, weight, waist, kcal, protein))
+                }
+            }
+            return out
+        }
+
+        private fun optPositiveDouble(obj: JSONObject, vararg keys: String): Double? {
+            for (k in keys) {
+                if (!obj.has(k) || obj.isNull(k)) continue
+                val raw = obj.opt(k)
+                val parsed = when (raw) {
+                    is Number -> raw.toDouble()
+                    is String -> raw.trim().replace(",", "").toDoubleOrNull()
+                    else -> null
+                }
+                if (parsed != null && parsed.isFinite() && parsed > 0.0) return parsed
+            }
+            return null
+        }
 
         /** Build an OkHttpClient with manual Apps Script redirect handling and generous timeouts. */
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()

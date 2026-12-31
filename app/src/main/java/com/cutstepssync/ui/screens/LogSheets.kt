@@ -99,7 +99,9 @@ import com.cutstepssync.ui.QueuedExerciseSlot
 import com.cutstepssync.PersistedSyncState
 import com.cutstepssync.ui.components.CustomNumericValueDialog
 import com.cutstepssync.ui.components.BarbellPlateVisual
+import com.cutstepssync.ui.components.iwfPlateColorForKg
 import com.cutstepssync.ui.components.ContextActionItem
+import com.cutstepssync.ui.theme.RepsHaptics
 import com.cutstepssync.ui.components.ContextActionSheet
 import com.cutstepssync.ui.components.DragHandleButton
 import com.cutstepssync.ui.components.FlatPrTag
@@ -771,6 +773,7 @@ private data class BuilderDraftItem(
     val setsText: String = "3",
     val minRepsText: String = "8",
     val maxRepsText: String = "12",
+    val supersetGroup: Int? = null,
 ) {
     val parsedSets: Int? get() = setsText.trim().toIntOrNull()?.takeIf { it in 1..20 }
     val parsedMinReps: Int? get() = minRepsText.trim().toIntOrNull()?.takeIf { it in 1..100 }
@@ -845,6 +848,7 @@ fun TemplateBuilderSheetContent(
                         setsText = item.templateExercise.targetSets.toString(),
                         minRepsText = item.templateExercise.targetReps.toString(),
                         maxRepsText = item.templateExercise.normalizedMaxReps?.toString().orEmpty(),
+                        supersetGroup = item.templateExercise.supersetGroup,
                     ),
                 )
             }
@@ -856,12 +860,12 @@ fun TemplateBuilderSheetContent(
     val initialSnapshot = remember(existing) {
         val initName = existing?.template?.name.orEmpty().trim()
         val initRows = existing?.orderedItems?.map { item ->
-            "${item.exercise.id}:${item.templateExercise.targetSets}:${item.templateExercise.targetReps}:${item.templateExercise.normalizedMaxReps ?: ""}"
+            "${item.exercise.id}:${item.templateExercise.targetSets}:${item.templateExercise.targetReps}:${item.templateExercise.normalizedMaxReps ?: ""}:${item.templateExercise.supersetGroup ?: ""}"
         }.orEmpty()
         initName to initRows
     }
     val hasUnsavedChanges = name.trim() != initialSnapshot.first ||
-        draftItems.map { "${it.exercise.id}:${it.setsText}:${it.minRepsText}:${it.maxRepsText}" } != initialSnapshot.second
+        draftItems.map { "${it.exercise.id}:${it.setsText}:${it.minRepsText}:${it.maxRepsText}:${it.supersetGroup ?: ""}" } != initialSnapshot.second
 
     fun requestDismiss() {
         if (hasUnsavedChanges) {
@@ -1016,7 +1020,43 @@ fun TemplateBuilderSheetContent(
                                 color = RepsColors.TextMuted,
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val ssGroup = item.supersetGroup
+                        val ssLabel = when (ssGroup) {
+                            1 -> "SS A"
+                            2 -> "SS B"
+                            3 -> "SS C"
+                            else -> "SS"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (ssGroup != null) RepsColors.AccentSubtle else RepsColors.Surface)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (ssGroup != null) RepsColors.Accent.copy(alpha = 0.65f) else RepsColors.Border,
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .clickable {
+                                    val nextGroup = when (ssGroup) {
+                                        null -> 1
+                                        1 -> 2
+                                        2 -> 3
+                                        else -> null
+                                    }
+                                    draftItems[idx] = item.copy(supersetGroup = nextGroup)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = ssLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (ssGroup != null) RepsColors.Accent else RepsColors.TextMuted,
+                                maxLines = 1,
+                            )
+                        }
                         IconButton(
                             onClick = { draftItems.removeAt(idx) },
                             modifier = Modifier.size(44.dp),
@@ -1117,6 +1157,7 @@ fun TemplateBuilderSheetContent(
                         targetSets = draft.parsedSets ?: 3,
                         targetReps = minR,
                         targetRepsMax = maxR,
+                        supersetGroup = draft.supersetGroup,
                     )
                 }
                 onSave(
@@ -2650,6 +2691,7 @@ private fun RecapStat(label: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlateCalculatorDialog(
     targetWeightKg: Double,
@@ -2674,66 +2716,100 @@ fun PlateCalculatorDialog(
             availablePlatesKg = enabledPlates,
         )
     }
-    val barPresets = listOf(20.0, 15.0, 10.0)
-    val isCustomBar = barPresets.none { kotlin.math.abs(barWeightKg - it) < 0.01 }
-    val allStandardPlates = PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = RepsColors.Surface,
-        title = {
-            Text(
-                text = "Plates · ${formatKgCompact(activeWeight)} kg",
-                style = MaterialTheme.typography.titleMedium,
-            )
-        },
-        text = {
-            PlateCalculatorContent(
-                weightText = weightText,
-                onWeightTextChange = { weightText = it },
-                activeWeight = activeWeight,
-                barWeightKg = barWeightKg,
-                enabledPlates = enabledPlates,
-                breakdown = breakdown,
-                onSelectBarPreset = { barOpt ->
-                    barWeightKg = barOpt
-                    onSetBarbellWeightKg?.invoke(barOpt)
-                },
-                onOpenCustomBar = { showCustomBarDialog = true },
-                onTogglePlate = { plate ->
-                    val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
-                    val updated = if (isOn) {
-                        if (enabledPlates.size > 1) enabledPlates.filterNot { kotlin.math.abs(it - plate) < 0.01 } else enabledPlates
-                    } else {
-                        (enabledPlates + plate).distinct().sortedDescending()
-                    }
-                    enabledPlates = updated
-                    onSetAvailablePlatesKg?.invoke(updated)
-                },
-            )
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onDismiss) {
+    RepsModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TabularText(
+                    text = "Plates · ${formatKgCompact(activeWeight)} kg",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = RepsColors.TextPrimary,
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        tint = RepsColors.TextSecondary,
+                    )
+                }
+            }
+            Box(modifier = Modifier.weight(1f, fill = false)) {
+                PlateCalculatorContent(
+                    weightText = weightText,
+                    onWeightTextChange = { weightText = it },
+                    activeWeight = activeWeight,
+                    barWeightKg = barWeightKg,
+                    enabledPlates = enabledPlates,
+                    breakdown = breakdown,
+                    onSelectBarPreset = { barOpt ->
+                        barWeightKg = barOpt
+                        onSetBarbellWeightKg?.invoke(barOpt)
+                    },
+                    onOpenCustomBar = { showCustomBarDialog = true },
+                    onTogglePlate = { plate ->
+                        val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
+                        val updated = if (isOn) {
+                            if (enabledPlates.size > 1) enabledPlates.filterNot { kotlin.math.abs(it - plate) < 0.01 } else enabledPlates
+                        } else {
+                            (enabledPlates + plate).distinct().sortedDescending()
+                        }
+                        enabledPlates = updated
+                        onSetAvailablePlatesKg?.invoke(updated)
+                    },
+                )
+            }
+            HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, RepsColors.BorderStrong),
+                ) {
                     Text("Close", color = RepsColors.TextSecondary)
                 }
                 if (onApplyWeightKg != null && activeWeight > 0.0) {
-                    TextButton(
+                    Button(
                         onClick = {
                             onApplyWeightKg(activeWeight)
                             onDismiss()
                         },
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RepsColors.Accent,
+                            contentColor = RepsColors.OnAccent,
+                        ),
                     ) {
                         Text(
                             text = "Use ${formatKgCompact(activeWeight)} kg",
-                            color = RepsColors.Accent,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 }
             }
-        },
-    )
+        }
+    }
 
     if (showCustomBarDialog) {
         CustomNumericValueDialog(
@@ -2753,6 +2829,7 @@ fun PlateCalculatorDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlateCalculatorContent(
     weightText: String,
@@ -2765,9 +2842,26 @@ internal fun PlateCalculatorContent(
     onOpenCustomBar: () -> Unit,
     onTogglePlate: (Double) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val barPresets = listOf(20.0, 15.0, 10.0)
     val isCustomBar = barPresets.none { kotlin.math.abs(barWeightKg - it) < 0.01 }
     val allStandardPlates = PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG
+    var showGymPlateConfig by remember { mutableStateOf(false) }
+    var warmupAnchorKg by remember { mutableStateOf(activeWeight) }
+    val updateWeightAndAnchor: (String) -> Unit = { nextText ->
+        val parsed = nextText.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+        if (parsed != null) {
+            warmupAnchorKg = parsed
+        }
+        onWeightTextChange(nextText)
+    }
+    val warmupSteps = remember(warmupAnchorKg, barWeightKg, enabledPlates) {
+        WorkoutAnalytics.buildWarmupLadder(
+            workingWeightKg = warmupAnchorKg,
+            barWeightKg = barWeightKg,
+            availablePlatesKg = enabledPlates,
+        )
+    }
 
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -2776,7 +2870,7 @@ internal fun PlateCalculatorContent(
         LabeledNumericBox(
             label = "Target Weight (kg)",
             value = weightText,
-            onValueChange = onWeightTextChange,
+            onValueChange = updateWeightAndAnchor,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Decimal,
                 imeAction = ImeAction.Done,
@@ -2813,38 +2907,163 @@ internal fun PlateCalculatorContent(
                 color = RepsColors.Alert,
             )
         } else {
-            BarbellPlateVisual(breakdown = breakdown)
+            BarbellPlateVisual(
+                breakdown = breakdown,
+                onTapLoadedPlate = { plateKg ->
+                    RepsHaptics.performPlateTap(context, 1.25)
+                    val nextWeight = (activeWeight - plateKg * 2.0).coerceAtLeast(barWeightKg)
+                    updateWeightAndAnchor(formatKgCompact(nextWeight))
+                },
+            )
         }
+
+        // Tactile Interactive Plate Rack (tap to stack pairs onto the Olympic sleeve)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Available Plates (kg)", style = MaterialTheme.typography.labelSmall, color = RepsColors.TextSecondary)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                allStandardPlates.take(4).forEach { plate ->
-                    val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
-                    FlatFilterChip(
-                        label = if (isOn) "✓ ${formatKgCompact(plate)}" else formatKgCompact(plate),
-                        selected = isOn,
-                        onClick = { onTogglePlate(plate) },
-                        modifier = Modifier.weight(1f),
-                        horizontalPadding = 2.dp,
+                Text(
+                    text = "Tap to Load (+pair)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RepsColors.TextSecondary,
+                )
+                if (breakdown.platesPerSide.isNotEmpty()) {
+                    Text(
+                        text = "Strip bar",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = RepsColors.Accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable {
+                                RepsHaptics.performPlateTap(context, 1.25)
+                                updateWeightAndAnchor(formatKgCompact(barWeightKg))
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }
             }
-            Row(
+            val rackPlates = enabledPlates.sortedDescending()
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                allStandardPlates.drop(4).forEach { plate ->
-                    val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
-                    FlatFilterChip(
-                        label = if (isOn) "✓ ${formatKgCompact(plate)}" else formatKgCompact(plate),
-                        selected = isOn,
-                        onClick = { onTogglePlate(plate) },
-                        modifier = Modifier.weight(1f),
-                        horizontalPadding = 2.dp,
-                    )
+                rackPlates.forEach { plateKg ->
+                    val bumperColor = iwfPlateColorForKg(plateKg)
+                    val textColor = if (plateKg == 15.0 || plateKg == 5.0) {
+                        androidx.compose.ui.graphics.Color(0xFF111827)
+                    } else {
+                        androidx.compose.ui.graphics.Color.White
+                    }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 34.dp)
+                            .widthIn(min = 38.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(bumperColor)
+                            .border(1.dp, RepsColors.BorderStrong.copy(alpha = 0.65f), RoundedCornerShape(7.dp))
+                            .clickable {
+                                RepsHaptics.performPlateTap(context, plateKg)
+                                val base = maxOf(activeWeight, barWeightKg)
+                                val nextWeight = (base + plateKg * 2.0).coerceAtMost(1000.0)
+                                updateWeightAndAnchor(formatKgCompact(nextWeight))
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TabularText(
+                            text = "+${formatKgCompact(plateKg)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = textColor,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1-Tap Progressive Warmup Ladder (wraps cleanly on every phone width — zero clipping!)
+        if (warmupSteps.size >= 2) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = "Warmup Ramp",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RepsColors.TextSecondary,
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    warmupSteps.forEach { step ->
+                        val isCurrent = kotlin.math.abs(activeWeight - step.weightKg) < 0.05
+                        FlatFilterChip(
+                            label = step.label,
+                            selected = isCurrent,
+                            onClick = {
+                                RepsHaptics.performPlateTap(context, 5.0)
+                                onWeightTextChange(formatKgCompact(step.weightKg))
+                            },
+                            horizontalPadding = 8.dp,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Collapsible Gym Plate Inventory config
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { showGymPlateConfig = !showGymPlateConfig }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Available Gym Plates (${enabledPlates.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RepsColors.TextSecondary,
+                )
+                Text(
+                    text = if (showGymPlateConfig) "Hide" else "Edit",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RepsColors.Accent,
+                )
+            }
+            if (showGymPlateConfig) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    allStandardPlates.take(4).forEach { plate ->
+                        val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
+                        FlatFilterChip(
+                            label = if (isOn) "✓ ${formatKgCompact(plate)}" else formatKgCompact(plate),
+                            selected = isOn,
+                            onClick = { onTogglePlate(plate) },
+                            modifier = Modifier.weight(1f),
+                            horizontalPadding = 2.dp,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    allStandardPlates.drop(4).forEach { plate ->
+                        val isOn = enabledPlates.any { kotlin.math.abs(it - plate) < 0.01 }
+                        FlatFilterChip(
+                            label = if (isOn) "✓ ${formatKgCompact(plate)}" else formatKgCompact(plate),
+                            selected = isOn,
+                            onClick = { onTogglePlate(plate) },
+                            modifier = Modifier.weight(1f),
+                            horizontalPadding = 2.dp,
+                        )
+                    }
                 }
             }
         }

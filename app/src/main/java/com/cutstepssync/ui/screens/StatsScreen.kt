@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,12 +62,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -76,12 +80,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cutstepssync.data.csv.FitNotesCsv
+import com.cutstepssync.data.db.BodyMetricEntity
 import com.cutstepssync.data.db.ExerciseEntity
 import com.cutstepssync.data.db.ExerciseType
 import com.cutstepssync.data.db.WorkoutSetWithExercise
 import com.cutstepssync.domain.analytics.BreakdownMetric
 import com.cutstepssync.domain.analytics.PrFilterType
 import com.cutstepssync.domain.analytics.WorkoutAnalytics
+import com.cutstepssync.ui.share.WorkoutPosterRenderer
+import com.cutstepssync.ui.theme.LocalRepsPalette
+import kotlinx.coroutines.launch
 import com.cutstepssync.ui.components.BreakdownBarItem
 import com.cutstepssync.ui.components.BreakdownBarList
 import com.cutstepssync.ui.components.ChartPoint
@@ -94,6 +102,7 @@ import com.cutstepssync.ui.components.FlatCard
 import com.cutstepssync.ui.components.FlatPrTag
 import com.cutstepssync.ui.components.FullscreenChartDialog
 import com.cutstepssync.ui.components.KpiMetricCell
+import com.cutstepssync.ui.components.MuscleHeatmapCard
 import com.cutstepssync.ui.components.RepRangeDistributionVisual
 import com.cutstepssync.ui.components.RepsModalBottomSheet
 import com.cutstepssync.ui.components.RepsSegmentedControl
@@ -149,6 +158,8 @@ private enum class DeepDiveTimeframe(val label: String, val daysBack: Long?) {
 
 private enum class StrengthChartMetric(val label: String) {
     EST_1RM("Est. 1RM"),
+    RELATIVE_1RM("Rel. 1RM"),
+    DOTS("DOTS"),
     MAX_WEIGHT("Max Weight"),
     SESSION_VOLUME("Volume"),
     MAX_REPS("Max Reps"),
@@ -170,6 +181,7 @@ fun StatsOverviewScreen(
     allSets: List<WorkoutSetWithExercise>,
     onOpenExercise: (Long) -> Unit,
     onOpenSettings: () -> Unit = {},
+    bodyMetrics: List<BodyMetricEntity> = emptyList(),
     allExercisesIncludingArchived: List<ExerciseEntity> = exercises,
     onUpdateExercise: ((Long, String, String, ExerciseType, String) -> Unit)? = null,
     onSetExerciseArchived: ((Long, Boolean) -> Unit)? = null,
@@ -177,12 +189,19 @@ fun StatsOverviewScreen(
     modifier: Modifier = Modifier,
     initialSegment: StatsTabSegment = StatsTabSegment.OVERVIEW,
 ) {
+    val context = LocalContext.current
+    val activePalette = LocalRepsPalette.current
+    val director = com.cutstepssync.ui.theme.LocalCompanionDirector.current
+    val worldEvents = com.cutstepssync.ui.theme.LocalWorldEventState.current
+    val scope = rememberCoroutineScope()
+    var isSharingPoster by remember { mutableStateOf(false) }
     var segment by rememberSaveable { mutableStateOf(initialSegment) }
     var timeframe by rememberSaveable { mutableStateOf(GlobalTimeframe.D90) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
+            .nestedScroll(worldEvents.scrollConnection)
             .clearFocusOnTap()
             .background(RepsColors.ScreenBackground),
     ) {
@@ -202,16 +221,66 @@ fun StatsOverviewScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     color = RepsColors.TextPrimary,
                 )
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
-                        tint = RepsColors.TextSecondary,
-                        modifier = Modifier.size(20.dp),
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (allSets.isNotEmpty()) {
+                        IconButton(
+                            enabled = !isSharingPoster,
+                            onClick = {
+                                if (isSharingPoster) return@IconButton
+                                isSharingPoster = true
+                                val paletteSnap = activePalette
+                                val timeframeSnap = timeframe
+                                scope.launch {
+                                    try {
+                                        val bitmap = withContext(Dispatchers.Default) {
+                                            val summary = WorkoutAnalytics.buildOverviewSummary(allSets, today, timeframeSnap.daysBack)
+                                            WorkoutPosterRenderer.renderCutBlockPoster(
+                                                today = today,
+                                                timeframeLabel = timeframeSnap.label,
+                                                summary = summary,
+                                                allSets = allSets,
+                                                bodyMetrics = bodyMetrics,
+                                                daysBack = timeframeSnap.daysBack,
+                                                palette = paletteSnap,
+                                            )
+                                        }
+                                        val shared = WorkoutPosterRenderer.sharePosterBitmap(
+                                            context = context,
+                                            bitmap = bitmap,
+                                            filenamePrefix = "reps_block_${timeframeSnap.label.lowercase(Locale.US)}_$today",
+                                        )
+                                        if (shared) {
+                                            director.emit(
+                                                com.cutstepssync.ui.theme.CompanionEventKind.POSTER_SHARED,
+                                                worldEvents = worldEvents,
+                                            )
+                                        }
+                                    } finally {
+                                        isSharingPoster = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share summary poster",
+                                tint = RepsColors.TextSecondary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = RepsColors.TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
             RepsSegmentedControl(
@@ -228,6 +297,7 @@ fun StatsOverviewScreen(
                 today = today,
                 exercises = exercises,
                 allSets = allSets,
+                bodyMetrics = bodyMetrics,
                 timeframe = timeframe,
                 onSelectTimeframe = { timeframe = it },
                 onOpenExercise = onOpenExercise,
@@ -340,6 +410,7 @@ private data class OverviewAnalyticsSnapshot(
     val monthlySeries: List<com.cutstepssync.domain.analytics.MonthlyTrainingPoint>,
     val heatmapCells: List<com.cutstepssync.domain.analytics.HeatmapDayCell>,
     val regressions: List<com.cutstepssync.domain.analytics.RegressionAlert>,
+    val cutIntel: com.cutstepssync.domain.analytics.CutBlockIntelligence?,
 )
 
 @Composable
@@ -347,6 +418,7 @@ private fun StatsOverviewContent(
     today: LocalDate,
     exercises: List<ExerciseEntity>,
     allSets: List<WorkoutSetWithExercise>,
+    bodyMetrics: List<BodyMetricEntity>,
     timeframe: GlobalTimeframe,
     onSelectTimeframe: (GlobalTimeframe) -> Unit,
     onOpenExercise: (Long) -> Unit,
@@ -355,7 +427,7 @@ private fun StatsOverviewContent(
     var showFullscreenTrend by remember { mutableStateOf(false) }
 
     val daysBack = timeframe.daysBack
-    val snapshot = rememberAnalyticsState(allSets.size, allSets, exercises, today, daysBack) {
+    val snapshot = rememberAnalyticsState(allSets.size, allSets, exercises, bodyMetrics, today, daysBack) {
         val grouped = allSets.groupBy { it.exercise.id }
         val regList = exercises.mapNotNull { ex ->
             val exSets = grouped[ex.id]?.map { it.set }.orEmpty()
@@ -373,6 +445,13 @@ private fun StatsOverviewContent(
             monthlySeries = monthly,
             heatmapCells = WorkoutAnalytics.build16WeekHeatmap(allSets, today),
             regressions = regList,
+            cutIntel = WorkoutAnalytics.buildCutBlockIntelligence(
+                allSets = allSets,
+                bodyMetrics = bodyMetrics,
+                today = today,
+                daysBack = daysBack,
+                windowLabel = timeframe.label,
+            ),
         )
     } ?: return
     val summary = snapshot.summary
@@ -381,6 +460,7 @@ private fun StatsOverviewContent(
     val useMonthlyBuckets = monthlySeries.isNotEmpty()
     val heatmapCells = snapshot.heatmapCells
     val regressions = snapshot.regressions
+    val cutIntel = snapshot.cutIntel
 
     val intFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
     val weekFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
@@ -519,7 +599,12 @@ private fun StatsOverviewContent(
             )
         }
 
-        // Large 248.dp Training Trend Chart (auto-buckets to Monthly beyond 26 weeks so bars stay wide and tappable)
+        // Quiet Cross-Signal Cut Intelligence (bodyweight delta, sleep, Sheet macros & Rel. 1RM retention)
+        cutIntel?.let { intel ->
+            CutBlockIntelligenceCard(intel = intel)
+        }
+
+        // Compact 200.dp Training Trend Chart (fits 0-baseline above the fold; expands fullscreen on tap)
         FlatCard(contentPadding = PaddingValues(vertical = 12.dp)) {
             Row(
                 modifier = Modifier
@@ -557,7 +642,7 @@ private fun StatsOverviewContent(
                     axisFormatter = trendAxisFormatter,
                     minAxisStep = if (trendMetric == WeeklyTrendMetric.AVG_REPS) 0.5 else 1.0,
                     avgLegendPrefix = avgLegendPrefix,
-                    chartHeight = 248.dp,
+                    chartHeight = 200.dp,
                     onExpand = if (barPoints.isNotEmpty()) ({ showFullscreenTrend = true }) else null,
                 )
             }
@@ -809,6 +894,14 @@ private fun StatsBreakdownContent(
             onSelectTimeframe = onSelectTimeframe,
         )
 
+        if (muscleRows.isNotEmpty()) {
+            MuscleHeatmapCard(
+                rows = muscleRows,
+                selectedCategory = selectedCategory,
+                onSelectCategory = { selectedCategory = it },
+            )
+        }
+
         // Muscle Group Split — metric chips unified with Overview (eliminates competing second segmented bar)
         FlatCard(contentPadding = PaddingValues(vertical = 14.dp)) {
             Row(
@@ -823,17 +916,6 @@ private fun StatsBreakdownContent(
                     style = MaterialTheme.typography.titleMedium,
                     color = RepsColors.TextPrimary,
                 )
-                if (selectedCategory != null) {
-                    Text(
-                        text = "Clear",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = RepsColors.Accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { selectedCategory = null }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
             }
             Spacer(modifier = Modifier.height(8.dp))
             LazyRow(
@@ -1526,6 +1608,7 @@ fun ExerciseStatsScreen(
     allSets: List<WorkoutSetWithExercise>,
     onBack: () -> Unit,
     onSelectExercise: (Long) -> Unit,
+    bodyMetrics: List<BodyMetricEntity> = emptyList(),
     onOpenDateInLog: ((LocalDate, Long) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -1605,6 +1688,7 @@ fun ExerciseStatsScreen(
                 today = today,
                 exercise = exercise,
                 allSets = allSets,
+                bodyMetrics = bodyMetrics,
                 onOpenDateInLog = onOpenDateInLog,
             )
         }
@@ -1629,6 +1713,7 @@ private fun ExerciseDeepDiveBody(
     today: LocalDate,
     exercise: ExerciseEntity,
     allSets: List<WorkoutSetWithExercise>,
+    bodyMetrics: List<BodyMetricEntity> = emptyList(),
     onOpenDateInLog: ((LocalDate, Long) -> Unit)? = null,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -1652,8 +1737,8 @@ private fun ExerciseDeepDiveBody(
     var showFullscreenChart by remember(exercise.id) { mutableStateOf(false) }
     var historyQuery by remember(exercise.id) { mutableStateOf("") }
 
-    val sessionPoints = remember(setsForExercise) {
-        WorkoutAnalytics.buildExerciseSessionPoints(setsForExercise)
+    val sessionPoints = remember(setsForExercise, bodyMetrics) {
+        WorkoutAnalytics.buildExerciseSessionPoints(setsForExercise, bodyMetrics)
     }
     val filteredPoints = remember(sessionPoints, timeframe, today) {
         val days = timeframe.daysBack
@@ -1663,6 +1748,12 @@ private fun ExerciseDeepDiveBody(
             val cutoff = today.minusDays((days - 1).coerceAtLeast(0))
             sessionPoints.filter { !it.date.isBefore(cutoff) && !it.date.isAfter(today) }
         }
+    }
+    val hasRelativeStrength = remember(sessionPoints) {
+        sessionPoints.any { it.relative1Rm != null }
+    }
+    val relativeSummary = remember(filteredPoints) {
+        WorkoutAnalytics.buildRelativeStrengthSummary(filteredPoints)
     }
     val regression = remember(exercise, setsForExercise, today) {
         WorkoutAnalytics.detectRegression(exercise, setsForExercise, referenceToday = today)
@@ -1692,6 +1783,8 @@ private fun ExerciseDeepDiveBody(
             } else {
                 when (strengthMetric) {
                     StrengthChartMetric.EST_1RM -> pt.topE1rm
+                    StrengthChartMetric.RELATIVE_1RM -> pt.relative1Rm ?: return@mapNotNull null
+                    StrengthChartMetric.DOTS -> pt.dotsScore ?: return@mapNotNull null
                     StrengthChartMetric.MAX_WEIGHT -> pt.maxWeightKg
                     StrengthChartMetric.SESSION_VOLUME -> pt.sessionVolumeKg
                     StrengthChartMetric.MAX_REPS -> pt.maxReps.toDouble()
@@ -1700,7 +1793,13 @@ private fun ExerciseDeepDiveBody(
                     StrengthChartMetric.MAX_SET_VOL -> pt.maxSetVolumeKg
                 }
             }
-            val setLabel = if (pt.setCount == 1) "1 set" else "${pt.setCount} sets"
+            val setLabel = when {
+                !isCardio && (strengthMetric == StrengthChartMetric.RELATIVE_1RM || strengthMetric == StrengthChartMetric.DOTS) &&
+                    pt.matchedBodyWeightKg != null ->
+                    "${formatKgOneDecimal(pt.topE1rm)} kg @ ${formatKgOneDecimal(pt.matchedBodyWeightKg)} kg BW"
+                pt.setCount == 1 -> "1 set"
+                else -> "${pt.setCount} sets"
+            }
             ChartPoint(
                 xLabel = pt.date.format(dateFormatter),
                 value = value,
@@ -1719,6 +1818,8 @@ private fun ExerciseDeepDiveBody(
             }
         } else {
             when (strengthMetric) {
+                StrengthChartMetric.RELATIVE_1RM -> String.format(Locale.US, "%.2f× BW", v)
+                StrengthChartMetric.DOTS -> String.format(Locale.US, "%.0f DOTS", v)
                 StrengthChartMetric.MAX_REPS, StrengthChartMetric.TOTAL_REPS -> "${v.toInt()} reps"
                 StrengthChartMetric.SESSION_VOLUME, StrengthChartMetric.MAX_SET_VOL -> formatTonnageCompact(v)
                 else -> "${formatKgOneDecimal(v)} kg"
@@ -1734,6 +1835,8 @@ private fun ExerciseDeepDiveBody(
         }
     } else {
         when (strengthMetric) {
+            StrengthChartMetric.RELATIVE_1RM -> { v -> String.format(Locale.US, "%.2f", v) }
+            StrengthChartMetric.DOTS -> { v -> "${v.roundToInt()}" }
             StrengthChartMetric.MAX_REPS, StrengthChartMetric.TOTAL_REPS -> { v -> "${v.toInt()}" }
             StrengthChartMetric.SESSION_VOLUME, StrengthChartMetric.MAX_SET_VOL -> { v ->
                 if (v >= 1000.0) {
@@ -1754,6 +1857,8 @@ private fun ExerciseDeepDiveBody(
         }
     } else {
         when (strengthMetric) {
+            StrengthChartMetric.RELATIVE_1RM -> 0.05
+            StrengthChartMetric.DOTS -> 2.0
             StrengthChartMetric.MAX_REPS, StrengthChartMetric.TOTAL_REPS -> 1.0
             StrengthChartMetric.SESSION_VOLUME, StrengthChartMetric.MAX_SET_VOL -> 10.0
             else -> 0.5
@@ -1777,6 +1882,8 @@ private fun ExerciseDeepDiveBody(
             }
         } else {
             when (strengthMetric) {
+                StrengthChartMetric.RELATIVE_1RM -> String.format(Locale.US, "%+.2f×", periodDelta.absoluteDelta)
+                StrengthChartMetric.DOTS -> String.format(Locale.US, "%+.1f", periodDelta.absoluteDelta)
                 StrengthChartMetric.MAX_REPS, StrengthChartMetric.TOTAL_REPS ->
                     String.format(Locale.US, "%+d reps", periodDelta.absoluteDelta.toInt())
                 StrengthChartMetric.SESSION_VOLUME, StrengthChartMetric.MAX_SET_VOL ->
@@ -1802,6 +1909,8 @@ private fun ExerciseDeepDiveBody(
             } else {
                 when (strengthMetric) {
                     StrengthChartMetric.EST_1RM -> pt.topE1rm
+                    StrengthChartMetric.RELATIVE_1RM -> pt.relative1Rm
+                    StrengthChartMetric.DOTS -> pt.dotsScore
                     StrengthChartMetric.MAX_WEIGHT -> pt.maxWeightKg
                     StrengthChartMetric.SESSION_VOLUME -> pt.sessionVolumeKg
                     StrengthChartMetric.MAX_REPS -> pt.maxReps.toDouble()
@@ -1857,6 +1966,8 @@ private fun ExerciseDeepDiveBody(
         } else {
             when (strengthMetric) {
                 StrengthChartMetric.EST_1RM -> "Est. 1RM (kg)"
+                StrengthChartMetric.RELATIVE_1RM -> "Relative Strength (×BW)"
+                StrengthChartMetric.DOTS -> "IPF DOTS Score"
                 StrengthChartMetric.MAX_WEIGHT -> "Max Weight (kg)"
                 StrengthChartMetric.SESSION_VOLUME -> "Session Volume (kg)"
                 StrengthChartMetric.MAX_REPS -> "Max Reps"
@@ -1889,6 +2000,50 @@ private fun ExerciseDeepDiveBody(
                     text = "Down 2 sessions from 30-day peak (${formatKgOneDecimal(regression.prior30DayPeakE1rm)} kg)",
                     style = MaterialTheme.typography.labelMedium,
                     color = RepsColors.Alert,
+                )
+            }
+        }
+
+        // Cut-Strength Summary Pill (surfaces 1RM / BW & DOTS whenever bodyweight history exists)
+        if (!isCardio && !isUnweightedBw && relativeSummary != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(RepsColors.Surface)
+                    .border(1.dp, RepsColors.Border, RoundedCornerShape(8.dp))
+                    .clickable {
+                        strengthMetric = if (strengthMetric == StrengthChartMetric.RELATIVE_1RM) {
+                            StrengthChartMetric.DOTS
+                        } else {
+                            StrengthChartMetric.RELATIVE_1RM
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TabularText(
+                    text = String.format(
+                        Locale.US,
+                        "%.2f× BW · DOTS %.0f",
+                        relativeSummary.latestRelative1Rm,
+                        relativeSummary.latestDots,
+                    ),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = RepsColors.TextPrimary,
+                )
+                val relD = relativeSummary.relativeDeltaRatio
+                val bwD = relativeSummary.bodyWeightDeltaKg
+                val rightTag = if (relD != null && bwD != null && abs(bwD) >= 0.2) {
+                    String.format(Locale.US, "%+.2f× while %+.1f kg BW", relD, bwD)
+                } else {
+                    String.format(Locale.US, "@ %.1f kg BW", relativeSummary.latestBodyWeightKg)
+                }
+                TabularText(
+                    text = rightTag,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (relD != null && relD >= 0.0) RepsColors.Gain else RepsColors.TextSecondary,
                 )
             }
         }
@@ -1934,10 +2089,12 @@ private fun ExerciseDeepDiveBody(
                         )
                     }
                 } else {
-                    val strengthOptions = if (isUnweightedBw) {
-                        listOf(StrengthChartMetric.MAX_REPS, StrengthChartMetric.TOTAL_REPS)
-                    } else {
-                        StrengthChartMetric.entries
+                    val strengthOptions = when {
+                        isUnweightedBw -> listOf(StrengthChartMetric.MAX_REPS, StrengthChartMetric.TOTAL_REPS)
+                        hasRelativeStrength -> StrengthChartMetric.entries
+                        else -> StrengthChartMetric.entries.filterNot {
+                            it == StrengthChartMetric.RELATIVE_1RM || it == StrengthChartMetric.DOTS
+                        }
                     }
                     items(strengthOptions, key = { it.name }) { m ->
                         QuietMetricChip(
@@ -2500,6 +2657,87 @@ private fun ExercisePickerModal(
                     HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CutBlockIntelligenceCard(
+    intel: com.cutstepssync.domain.analytics.CutBlockIntelligence,
+) {
+    FlatCard(contentPadding = PaddingValues(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Block Signals",
+                style = MaterialTheme.typography.titleSmall,
+                color = RepsColors.TextPrimary,
+            )
+            TabularText(
+                text = intel.windowLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = RepsColors.TextMuted,
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+
+        val chips = buildList {
+            intel.weightDeltaKg?.let { delta ->
+                val rate = intel.weeklyRateKg?.let { String.format(Locale.US, " (%+.2f/wk)", it) }.orEmpty()
+                add(String.format(Locale.US, "BW %+.1f kg%s", delta, rate))
+            }
+            if (intel.evaluatedLiftsCount > 0) {
+                val pct = intel.avgRelStrengthPctDelta?.let { String.format(Locale.US, " · %+.1f%%", it) }.orEmpty()
+                add("${intel.retainedLiftsCount}/${intel.evaluatedLiftsCount} lifts held Rel. 1RM$pct")
+            }
+            intel.avgSleepHours?.let { sl ->
+                add(String.format(Locale.US, "Sleep %.1fh avg", sl))
+            }
+            intel.avgCaloriesKcal?.let { kcal ->
+                val prot = intel.avgProteinGrams?.let { String.format(Locale.US, " · %.0fg P", it) }.orEmpty()
+                add("$kcal kcal$prot")
+            }
+        }
+
+        if (chips.isNotEmpty()) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                chips.forEach { label ->
+                    TabularText(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RepsColors.TextPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(RepsColors.SurfaceRaised)
+                            .border(1.dp, RepsColors.Border, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
+        intel.sleepPerformanceNote?.let { note ->
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = RepsColors.TextSecondary,
+            )
+        }
+        intel.fatigueNote?.let { note ->
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = RepsColors.Alert,
+            )
         }
     }
 }

@@ -26,6 +26,7 @@ data class ImportedTemplateExerciseSpec(
     val targetSets: Int,
     val targetReps: Int,
     val targetRepsMax: Int? = null,
+    val supersetGroup: Int? = null,
 )
 
 data class ImportedTemplateSpec(
@@ -508,13 +509,15 @@ object FitNotesSqliteImporter {
                         }
                         val note = if (noteColPos >= 0) c.getStringOrNull(noteColPos)?.trim().orEmpty() else ""
 
-                        val acc = byDate.getOrPut(date) { BodyMetricAccumulator(date) }
                         val lowerName = typeName.lowercase(Locale.ROOT)
                         val lowerUnit = unit.lowercase(Locale.ROOT)
+                        var matched = false
                         when {
                             lowerName.contains("weight") && !lowerName.contains("lift") -> {
+                                matched = true
                                 val kg = if (lowerUnit.contains("lb")) round2(value * LBS_TO_KG) else round2(value)
                                 if (kg.isFinite() && kg in 20.0..350.0) {
+                                    val acc = byDate.getOrPut(date) { BodyMetricAccumulator(date) }
                                     val existingTime = acc.weightTimeMinutes
                                     val shouldReplace = acc.weightKg == null ||
                                         (timeMin != null && (existingTime == null || timeMin < existingTime))
@@ -525,8 +528,10 @@ object FitNotesSqliteImporter {
                                 }
                             }
                             lowerName.contains("waist") -> {
+                                matched = true
                                 val cm = if (lowerUnit.contains("in")) round2(value * INCH_TO_CM) else round2(value)
                                 if (cm.isFinite() && cm in 30.0..300.0) {
+                                    val acc = byDate.getOrPut(date) { BodyMetricAccumulator(date) }
                                     val existingTime = acc.waistTimeMinutes
                                     val shouldReplace = acc.waistCm == null ||
                                         (timeMin != null && (existingTime == null || timeMin < existingTime))
@@ -537,11 +542,16 @@ object FitNotesSqliteImporter {
                                 }
                             }
                             lowerName.contains("sleep") -> {
+                                matched = true
                                 val hrs = round2(value)
-                                if (hrs.isFinite() && hrs in 0.1..24.0) acc.sleepHours = hrs
+                                if (hrs.isFinite() && hrs in 0.1..24.0) {
+                                    byDate.getOrPut(date) { BodyMetricAccumulator(date) }.sleepHours = hrs
+                                }
                             }
                         }
-                        if (note.isNotEmpty()) acc.notes.add(note)
+                        if (matched && note.isNotEmpty()) {
+                            byDate.getOrPut(date) { BodyMetricAccumulator(date) }.notes.add(note)
+                        }
                     }
                 }
             }
@@ -560,11 +570,14 @@ object FitNotesSqliteImporter {
             val sleepSourceCol = findCol(cols, "sleep_source", "sleepsource")
             val weightTimeCol = findCol(cols, "weight_time_minutes", "weighttimeminutes")
             val waistTimeCol = findCol(cols, "waist_time_minutes", "waisttimeminutes")
+            val caloriesCol = findCol(cols, "calories_kcal", "calorieskcal", "calories", "kcal")
+            val proteinCol = findCol(cols, "protein_grams", "proteingrams", "protein")
             val notesCol = findCol(cols, "notes", "comment")
             if (dateCol != null) {
                 val sel = listOfNotNull(
                     dateCol, weightCol, waistCol, sleepCol,
-                    sleepStartCol, sleepEndCol, sleepSourceCol, weightTimeCol, waistTimeCol, notesCol,
+                    sleepStartCol, sleepEndCol, sleepSourceCol, weightTimeCol, waistTimeCol,
+                    caloriesCol, proteinCol, notesCol,
                 ).distinct()
                 fun idx(cName: String?): Int = if (cName == null) -1 else sel.indexOf(cName)
                 db.rawQuery("SELECT ${sel.joinToString(",") { q(it) }} FROM ${q(flatTable)}", null).use { c ->
@@ -600,6 +613,15 @@ object FitNotesSqliteImporter {
                         if (idx(waistTimeCol) >= 0) {
                             c.getIntOrNull(idx(waistTimeCol))?.takeIf { it in 0..1439 }?.let { acc.waistTimeMinutes = it }
                         }
+                        if (idx(caloriesCol) >= 0) {
+                            c.getIntOrNull(idx(caloriesCol))?.takeIf { it in 0..20000 }?.let { acc.caloriesKcal = it }
+                        }
+                        if (idx(proteinCol) >= 0) {
+                            c.getDoubleOrNull(idx(proteinCol))?.let {
+                                val g = round2(it)
+                                if (g.isFinite() && g in 0.0..600.0) acc.proteinGrams = g
+                            }
+                        }
                         if (idx(notesCol) >= 0) {
                             c.getStringOrNull(idx(notesCol))?.trim()?.takeIf { it.isNotEmpty() }?.let(acc.notes::add)
                         }
@@ -615,7 +637,14 @@ object FitNotesSqliteImporter {
         }
 
         return byDate.values
-            .filter { it.weightKg != null || it.waistCm != null || it.sleepHours != null }
+            .filter {
+                it.weightKg != null ||
+                    it.waistCm != null ||
+                    it.sleepHours != null ||
+                    it.caloriesKcal != null ||
+                    it.proteinGrams != null ||
+                    it.notes.isNotEmpty()
+            }
             .sortedBy { it.date }
             .map { acc ->
                 BodyMetricEntity(
@@ -629,6 +658,8 @@ object FitNotesSqliteImporter {
                     sleepSource = acc.sleepSource,
                     weightTimeMinutes = acc.weightTimeMinutes,
                     waistTimeMinutes = acc.waistTimeMinutes,
+                    caloriesKcal = acc.caloriesKcal,
+                    proteinGrams = acc.proteinGrams,
                 )
             }
     }
@@ -737,8 +768,9 @@ object FitNotesSqliteImporter {
         val setsCol = findCol(exCols, "sets", "target_sets", "targetsets", "set_count")
         val repsCol = findCol(exCols, "reps", "target_reps", "targetreps")
         val repsMaxCol = findCol(exCols, "target_reps_max", "targetrepsmax", "reps_max", "max_reps")
+        val supersetCol = findCol(exCols, "superset_group", "supersetgroup", "superset")
 
-        val sel = listOfNotNull(ownerCol, exIdCol, sortCol, setsCol, repsCol, repsMaxCol).distinct()
+        val sel = listOfNotNull(ownerCol, exIdCol, sortCol, setsCol, repsCol, repsMaxCol, supersetCol).distinct()
         fun idx(col: String?): Int = if (col == null) -1 else sel.indexOf(col)
         val orderBy = if (sortCol != null) "${q(ownerCol)} ASC, ${q(sortCol)} ASC" else "${q(ownerCol)} ASC"
 
@@ -753,9 +785,11 @@ object FitNotesSqliteImporter {
                 val targetRepsMax = (if (idx(repsMaxCol) >= 0) c.getIntOrNull(idx(repsMaxCol)) else null)
                     ?.coerceIn(1, 100)
                     ?.takeIf { it > targetReps }
+                val supersetGroup = (if (idx(supersetCol) >= 0) c.getIntOrNull(idx(supersetCol)) else null)
+                    ?.takeIf { it in 1..3 }
                 val list = grouped.getOrPut(ownerId) { mutableListOf() }
                 if (list.none { it.exerciseName.equals(exName, ignoreCase = true) }) {
-                    list.add(ImportedTemplateExerciseSpec(exName, targetSets, targetReps, targetRepsMax))
+                    list.add(ImportedTemplateExerciseSpec(exName, targetSets, targetReps, targetRepsMax, supersetGroup))
                 }
             }
         }
@@ -784,6 +818,8 @@ object FitNotesSqliteImporter {
         var sleepSource: String = "MANUAL",
         var weightTimeMinutes: Int? = null,
         var waistTimeMinutes: Int? = null,
+        var caloriesKcal: Int? = null,
+        var proteinGrams: Double? = null,
         val notes: MutableList<String> = mutableListOf(),
     )
 

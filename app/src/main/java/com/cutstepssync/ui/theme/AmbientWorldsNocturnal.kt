@@ -325,6 +325,7 @@ internal fun DrawScope.drawSakuraDynamic(
     previewMode: Boolean,
     scratch: DynamicSceneScratch,
     brushes: DynamicWorldBrushes,
+    hasGpuShader: Boolean = false,
 ) {
     val w = size.width.coerceAtLeast(1f)
     val h = size.height.coerceAtLeast(1f)
@@ -332,22 +333,24 @@ internal fun DrawScope.drawSakuraDynamic(
     val boughTopY = if (previewMode) h * 0.14f else h * 0.52f
     val moonX = w * (if (previewMode) 0.56f else 0.24f)
 
-    // 1. Shimmering broken moon-reflection column in the garden pond
+    // 1. Shimmering broken moon-reflection column in the garden pond (handled continuously by AGSL on API 33+)
     val pondH = (h - horizonY).coerceAtLeast(1f)
-    val moonSlices = if (previewMode) 6 else 10
-    for (s in 0 until moonSlices) {
-        val frac = (s + 0.5f) / moonSlices.toFloat()
-        val ry = horizonY + pondH * (0.08f + frac * 0.72f)
-        val sway = sin(elapsedSec * 1.9 + s * 1.25).toFloat() * (2.5f + frac * 5f) * density
-        val rw = w * (0.14f * (1f - frac * 0.55f))
-        val ra = ((0.30f - frac * 0.20f) * intensity).coerceIn(0.04f, 0.36f)
-        drawLine(
-            color = Color(0xFFFFE6F2).copy(alpha = ra),
-            start = Offset(moonX - rw * 0.5f + sway, ry),
-            end = Offset(moonX + rw * 0.5f + sway, ry),
-            strokeWidth = (1.8f - frac * 0.8f) * density,
-            cap = StrokeCap.Round,
-        )
+    if (!hasGpuShader) {
+        val moonSlices = if (previewMode) 6 else 10
+        for (s in 0 until moonSlices) {
+            val frac = (s + 0.5f) / moonSlices.toFloat()
+            val ry = horizonY + pondH * (0.08f + frac * 0.72f)
+            val sway = sin(elapsedSec * 1.9 + s * 1.25).toFloat() * (2.5f + frac * 5f) * density
+            val rw = w * (0.14f * (1f - frac * 0.55f))
+            val ra = ((0.30f - frac * 0.20f) * intensity).coerceIn(0.04f, 0.36f)
+            drawLine(
+                color = Color(0xFFFFE6F2).copy(alpha = ra),
+                start = Offset(moonX - rw * 0.5f + sway, ry),
+                end = Offset(moonX + rw * 0.5f + sway, ry),
+                strokeWidth = (1.8f - frac * 0.8f) * density,
+                cap = StrokeCap.Round,
+            )
+        }
     }
 
     // 2. Gently swaying warm red-amber Chochin paper lantern hung from cherry bough
@@ -405,20 +408,22 @@ internal fun DrawScope.drawSakuraDynamic(
         )
     }
 
-    // Warm lantern shimmer reflected in the pond below
-    val lSlices = if (previewMode) 4 else 6
-    for (s in 0 until lSlices) {
-        val frac = (s + 0.5f) / lSlices.toFloat()
-        val ry = horizonY + pondH * (0.10f + frac * 0.56f)
-        val sway = sin(elapsedSec * 2.2 + s * 1.4).toFloat() * (2f + frac * 4f) * density
-        val rw = lanternW * (1.2f - frac * 0.45f)
-        drawLine(
-            color = Color(0xFFFFB86B).copy(alpha = ((0.26f - frac * 0.16f) * intensity * lanternPulse).coerceIn(0.03f, 0.32f)),
-            start = Offset(anchorX - rw * 0.5f + sway, ry),
-            end = Offset(anchorX + rw * 0.5f + sway, ry),
-            strokeWidth = (1.5f - frac * 0.6f) * density,
-            cap = StrokeCap.Round,
-        )
+    // Warm lantern shimmer reflected in the pond below (handled continuously by AGSL on API 33+)
+    if (!hasGpuShader) {
+        val lSlices = if (previewMode) 4 else 6
+        for (s in 0 until lSlices) {
+            val frac = (s + 0.5f) / lSlices.toFloat()
+            val ry = horizonY + pondH * (0.10f + frac * 0.56f)
+            val sway = sin(elapsedSec * 2.2 + s * 1.4).toFloat() * (2f + frac * 4f) * density
+            val rw = lanternW * (1.2f - frac * 0.45f)
+            drawLine(
+                color = Color(0xFFFFB86B).copy(alpha = ((0.26f - frac * 0.16f) * intensity * lanternPulse).coerceIn(0.03f, 0.32f)),
+                start = Offset(anchorX - rw * 0.5f + sway, ry),
+                end = Offset(anchorX + rw * 0.5f + sway, ry),
+                strokeWidth = (1.5f - frac * 0.6f) * density,
+                cap = StrokeCap.Round,
+            )
+        }
     }
 
     // 3. Coherent wind-gust fluttering petals spawning from the cherry bough + pond splash ripples

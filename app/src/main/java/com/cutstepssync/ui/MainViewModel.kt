@@ -26,6 +26,8 @@ import com.cutstepssync.data.fitnotes.SqliteImportSummary
 import com.cutstepssync.data.sleep.AndroidSleepDataSource
 import com.cutstepssync.data.sync.HealthConnectWriter
 import com.cutstepssync.data.sync.WriteBackPermissionStatus
+import com.cutstepssync.notifications.WorkoutLiveNotification
+import com.cutstepssync.widget.RepsCutStatusWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -53,9 +55,17 @@ data class QueuedExerciseSlot(
     val targetSets: Int? = null,
     val targetReps: Int? = null,
     val targetRepsMax: Int? = null,
+    val supersetGroup: Int? = null,
 ) {
     val normalizedMaxReps: Int?
         get() = if (targetReps != null) targetRepsMax?.takeIf { it > targetReps } else null
+
+    fun formatSupersetLabel(): String? = when (supersetGroup) {
+        1 -> "SS A"
+        2 -> "SS B"
+        3 -> "SS C"
+        else -> null
+    }
 
     fun formatRepRange(): String? {
         val min = targetReps ?: return null
@@ -118,7 +128,8 @@ object DayQueueLogic {
                     val tplSlot = templateById[slot.exerciseId]
                     val shouldAdoptTargets = tplSlot != null && (
                         (slot.targetSets == null && slot.targetReps == null) ||
-                            (slot.targetRepsMax == null && tplSlot.targetRepsMax != null)
+                            (slot.targetRepsMax == null && tplSlot.targetRepsMax != null) ||
+                            (slot.supersetGroup == null && tplSlot.supersetGroup != null)
                         )
                     if (shouldAdoptTargets) tplSlot!! else slot
                 }
@@ -297,6 +308,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val queuePersistDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private var weatherJob: kotlinx.coroutines.Job? = null
+    private var liveNotifJob: kotlinx.coroutines.Job? = null
+    private var isPullingBody = false
 
     private var refreshJob: Job? = null
     private var refreshPending: Boolean = false
@@ -337,7 +353,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val sets = if (item.has("s") && !item.isNull("s")) item.optInt("s") else null
                         val reps = if (item.has("r") && !item.isNull("r")) item.optInt("r") else null
                         val maxR = if (item.has("m") && !item.isNull("m")) item.optInt("m") else null
-                        list.add(QueuedExerciseSlot(exId, sets, reps, maxR))
+                        val ss = if (item.has("ss") && !item.isNull("ss")) item.optInt("ss") else null
+                        list.add(QueuedExerciseSlot(exId, sets, reps, maxR, ss))
                     }
                     if (list.isNotEmpty()) queues[dateKey] = list
                 }
@@ -385,7 +402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val queuesCopy = snapshot.queuedExercisesByDate.filterKeys { it >= cutoff }
         val activesCopy = snapshot.activeExerciseIdByDate.filterKeys { it >= cutoff }
         val templatesCopy = snapshot.activeTemplateNameByDate.filterKeys { it >= cutoff }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(queuePersistDispatcher) {
             runCatching {
                 val root = org.json.JSONObject()
                 val queuesObj = org.json.JSONObject()
@@ -396,6 +413,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         slot.targetSets?.let { item.put("s", it) }
                         slot.targetReps?.let { item.put("r", it) }
                         slot.normalizedMaxReps?.let { item.put("m", it) }
+                        slot.supersetGroup?.let { item.put("ss", it) }
                         arr.put(item)
                     }
                     queuesObj.put(dateKey, arr)
@@ -437,6 +455,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistDayQueues()
+        if (date == _uiState.value.today && _uiState.value.persistedSyncState?.liveWorkoutNotificationEnabled == true) {
+            val lastSet = allSets.value.lastOrNull { it.set.date == dateKey && it.exercise.id == exerciseId }?.set
+            refreshLiveWorkoutNotification(
+                date = date,
+                exerciseId = exerciseId,
+                lastWeightKg = lastSet?.weightKg,
+                lastReps = lastSet?.reps,
+                justHitPr = false,
+            )
+        }
     }
 
     fun addExerciseToDateQueue(date: LocalDate, exercise: ExerciseEntity) {
@@ -592,6 +620,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (deletedSets.isNotEmpty()) {
                         BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
                     }
+                    if (date == _uiState.value.today) {
+                        refreshLiveWorkoutNotificationForToday(preferredExerciseId = null)
+                        RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+                    }
                     onRemoved(removedQueue?.first, removedQueue?.second ?: 0, deletedSets)
                 }
                 .onFailure { err ->
@@ -615,9 +647,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (deletedSets.isNotEmpty()) {
             viewModelScope.launch {
                 runCatching { repository.restoreSets(deletedSets) }
-                    .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L) }
+                    .onSuccess {
+                        BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
+                        if (date == _uiState.value.today) {
+                            refreshLiveWorkoutNotificationForToday(preferredExerciseId = slot?.exerciseId)
+                            RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+                        }
+                    }
                     .onFailure { err -> postMessage(err.message ?: "Could not restore sets.") }
             }
+        } else if (date == _uiState.value.today) {
+            refreshLiveWorkoutNotificationForToday(preferredExerciseId = slot?.exerciseId)
         }
     }
 
@@ -639,6 +679,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 targetSets = item.templateExercise.targetSets,
                 targetReps = item.templateExercise.targetReps,
                 targetRepsMax = item.templateExercise.normalizedMaxReps,
+                supersetGroup = item.templateExercise.supersetGroup,
             )
         }
 
@@ -858,6 +899,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         targetSets = item.targetSets,
                                         targetReps = item.targetReps,
                                         targetRepsMax = item.normalizedMaxReps,
+                                        supersetGroup = item.supersetGroup,
                                     )
                                 } else {
                                     slot
@@ -946,6 +988,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 targetSets = targetSets,
                 targetReps = targetRepsMin,
                 targetRepsMax = targetRepsMax,
+                supersetGroup = slot?.supersetGroup,
             )
         }
         // Link this date to the newly saved template and backfill its targets immediately so rep ranges display right away.
@@ -955,6 +998,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 targetSets = item.targetSets,
                 targetReps = item.targetReps,
                 targetRepsMax = item.normalizedMaxReps,
+                supersetGroup = item.supersetGroup,
             )
         }
         _uiState.update { state ->
@@ -1020,6 +1064,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }.onSuccess { saved ->
                     BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
                     val isPr = saved.isE1rmPr || saved.isWeightPr || saved.isRepPr
+                    if (date == _uiState.value.today) {
+                        refreshLiveWorkoutNotification(
+                            date = date,
+                            exerciseId = exerciseId,
+                            lastWeightKg = saved.weightKg,
+                            lastReps = saved.reps,
+                            justHitPr = isPr,
+                        )
+                        RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+                    }
                     onSaved(isPr)
                 }.onFailure { err ->
                     postMessage(err.message ?: "Could not save set.")
@@ -1038,7 +1092,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             runCatching { repository.updateSet(normalized) }
-                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L) }
+                .onSuccess {
+                    BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
+                    if (normalized.date == _uiState.value.today.toString()) {
+                        refreshLiveWorkoutNotificationForToday(normalized.exerciseId)
+                        RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+                    }
+                }
                 .onFailure { err -> postMessage(err.message ?: "Could not update set.") }
         }
     }
@@ -1046,7 +1106,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSet(set: WorkoutSetEntity) {
         viewModelScope.launch {
             runCatching { repository.deleteSet(set) }
-                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L) }
+                .onSuccess {
+                    BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
+                    if (set.date == _uiState.value.today.toString()) {
+                        refreshLiveWorkoutNotificationForToday(set.exerciseId)
+                        RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+                    }
+                }
                 .onFailure { err -> postMessage(err.message ?: "Could not delete set.") }
         }
     }
@@ -1054,7 +1120,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreSet(set: WorkoutSetEntity) {
         viewModelScope.launch {
             runCatching { repository.restoreSet(set) }
-                .onSuccess { BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L) }
+                .onSuccess {
+                    BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 45L)
+                    if (set.date == _uiState.value.today.toString()) {
+                        refreshLiveWorkoutNotificationForToday(set.exerciseId)
+                        RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+                    }
+                }
                 .onFailure { err -> postMessage(err.message ?: "Could not restore set.") }
         }
     }
@@ -1095,6 +1167,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         BackgroundSyncWorker.enqueueWorkoutSync(getApplication(), delaySeconds = 0L)
+        if (date == _uiState.value.today) {
+            WorkoutLiveNotification.dismiss(getApplication())
+            RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+        }
         _uiState.update { state ->
             state.copy(sessionModeByDate = state.sessionModeByDate + (dateKey to false))
         }
@@ -1126,6 +1202,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val webhookReady = hasWebhookConfigured()
                 if (webhookReady) {
+                    if (_uiState.value.persistedSyncState?.sheetWeightPullEnabled == true) {
+                        val pullOutcome = repository.pullBodyMetricsFromSheet(daysBack = 60)
+                        if (!pullOutcome.succeeded) anyFailed = true
+                    }
                     val workoutsOutcome = repository.syncWorkoutsWebhook()
                     if (!workoutsOutcome.succeeded) anyFailed = true
                     val recentBodyDates = bodyMetrics.value
@@ -1138,6 +1218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val refreshed = withContext(Dispatchers.IO) { syncPreferences.load() }
+                RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                 _uiState.update {
                     it.copy(
                         persistedSyncState = refreshed,
@@ -1161,6 +1242,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val outcome = repository.syncWorkoutsWebhook()
                 val refreshed = withContext(Dispatchers.IO) { syncPreferences.load() }
+                RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                 _uiState.update {
                     it.copy(
                         persistedSyncState = refreshed,
@@ -1190,6 +1272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         context = getApplication(),
                         date = saved.date,
                     )
+                    RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                     postMessage(
                         if (hasWebhookConfigured()) "Saved · syncing in background" else "Saved locally",
                     )
@@ -1230,6 +1313,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         context = getApplication(),
                         date = date,
                     )
+                    RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                     val webhookReady = hasWebhookConfigured()
                     postMessage(
                         when {
@@ -1253,6 +1337,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { repository.restoreBodyMetric(date, previous) }
                 .onSuccess {
                     BackgroundSyncWorker.enqueueBodySync(getApplication(), date)
+                    RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                     postMessage("Entry restored")
                 }
                 .onFailure { err -> postMessage(err.message ?: "Could not restore entry.") }
@@ -1367,6 +1452,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ?: error("Unable to open selected ZIP archive.")
                 }
                 val refreshed = withContext(Dispatchers.IO) { syncPreferences.load() }
+                RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                 _uiState.update { it.copy(universalImportSummary = summary, persistedSyncState = refreshed) }
             } catch (e: Exception) {
                 postMessage("ZIP restore failed: ${e.message ?: e.javaClass.simpleName}")
@@ -1565,6 +1651,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncPreferences.load()
             }
             _uiState.update { it.copy(persistedSyncState = loaded) }
+            RepsCutStatusWidgetProvider.requestUpdate(getApplication())
         }
     }
 
@@ -1585,6 +1672,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncPreferences.load()
             }
             _uiState.update { it.copy(persistedSyncState = loaded) }
+            RepsCutStatusWidgetProvider.requestUpdate(getApplication())
         }
     }
 
@@ -1592,17 +1680,252 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         paletteId: String = PersistedSyncState.DEFAULT_THEME_PALETTE_ID,
         motionLevel: String = PersistedSyncState.DEFAULT_THEME_MOTION_LEVEL,
         companionId: String = PersistedSyncState.DEFAULT_GYM_COMPANION_ID,
+        companionCosmeticId: String = PersistedSyncState.DEFAULT_COMPANION_COSMETIC_ID,
+        gyroParallaxEnabled: Boolean = PersistedSyncState.DEFAULT_GYRO_PARALLAX_ENABLED,
+        circadianSkyEnabled: Boolean = PersistedSyncState.DEFAULT_CIRCADIAN_SKY_ENABLED,
+        liveWeatherCity: String = "",
     ) {
+        weatherJob?.cancel()
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 syncPreferences.setAppearance(
                     paletteId = paletteId,
                     motionLevel = motionLevel,
                     companionId = companionId,
+                    companionCosmeticId = companionCosmeticId,
+                    gyroParallaxEnabled = gyroParallaxEnabled,
+                    circadianSkyEnabled = circadianSkyEnabled,
+                    liveWeatherCity = liveWeatherCity,
                 )
                 syncPreferences.load()
             }
             _uiState.update { it.copy(persistedSyncState = loaded) }
+            RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+            if (liveWeatherCity.isNotBlank()) {
+                refreshLiveWeatherIfNeeded(force = true)
+            }
+        }
+    }
+
+    fun setSheetWeightPullEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setSheetWeightPullEnabled(enabled)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+            if (enabled && hasWebhookConfigured()) {
+                pullSheetBodyMetricsNow()
+            }
+        }
+    }
+
+    fun pullSheetBodyMetricsNow() {
+        if (isPullingBody) return
+        isPullingBody = true
+        viewModelScope.launch {
+            try {
+                val outcome = repository.pullBodyMetricsFromSheet(daysBack = 60)
+                val refreshed = withContext(Dispatchers.IO) { syncPreferences.load() }
+                RepsCutStatusWidgetProvider.requestUpdate(getApplication())
+                _uiState.update {
+                    it.copy(
+                        persistedSyncState = refreshed,
+                        pendingBannerMessage = outcome.message,
+                    )
+                }
+            } finally {
+                isPullingBody = false
+            }
+        }
+    }
+
+    fun setCircadianSkyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setCircadianSkyEnabled(enabled)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+        }
+    }
+
+    fun setLiveWeatherCity(city: String) {
+        weatherJob?.cancel()
+        viewModelScope.launch {
+            val clean = city.trim()
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setLiveWeatherCity(clean)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+            if (clean.isNotEmpty()) {
+                refreshLiveWeatherIfNeeded(force = true)
+            }
+        }
+    }
+
+    fun refreshLiveWeatherIfNeeded(force: Boolean = false) {
+        weatherJob?.cancel()
+        weatherJob = viewModelScope.launch {
+            val prefs = withContext(Dispatchers.IO) { syncPreferences.load() }
+            val requestedCity = prefs.liveWeatherCity.trim()
+            if (requestedCity.isEmpty()) return@launch
+            val now = System.currentTimeMillis()
+            if (!force && prefs.cachedWeatherUpdatedMs > 0L && (now - prefs.cachedWeatherUpdatedMs) < com.cutstepssync.ui.theme.LiveWeatherClient.CACHE_TTL_MS) {
+                return@launch
+            }
+            val snap = withContext(Dispatchers.IO) {
+                com.cutstepssync.ui.theme.LiveWeatherClient.fetchForCity(requestedCity)
+            }
+            val latestCity = withContext(Dispatchers.IO) { syncPreferences.load().liveWeatherCity.trim() }
+            if (!latestCity.equals(requestedCity, ignoreCase = true)) return@launch
+            if (snap != null) {
+                val updated = withContext(Dispatchers.IO) {
+                    syncPreferences.saveWeatherCache(snap.atmosphere.code, snap.tempC, now)
+                    syncPreferences.load()
+                }
+                _uiState.update { it.copy(persistedSyncState = updated) }
+            } else if (force) {
+                postMessage("Could not look up weather for \"$requestedCity\".")
+            }
+        }
+    }
+
+    fun setGyroParallaxEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setGyroParallaxEnabled(enabled)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+        }
+    }
+
+    fun setCompanionCosmeticId(cosmeticId: String) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setCompanionCosmeticId(cosmeticId)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+        }
+    }
+
+    fun setLiveWorkoutNotificationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                syncPreferences.setLiveWorkoutNotificationEnabled(enabled)
+                syncPreferences.load()
+            }
+            _uiState.update { it.copy(persistedSyncState = loaded) }
+            if (!enabled) {
+                WorkoutLiveNotification.dismiss(getApplication())
+            } else {
+                val today = _uiState.value.today
+                val todayKey = today.toString()
+                val activeExId = _uiState.value.activeExerciseIdByDate[todayKey]
+                    ?: _uiState.value.queuedExercisesByDate[todayKey]?.firstOrNull()?.exerciseId
+                    ?: allSets.value.lastOrNull { it.set.date == todayKey }?.exercise?.id
+                if (activeExId != null) {
+                    val lastSet = allSets.value.lastOrNull { it.set.date == todayKey && it.exercise.id == activeExId }?.set
+                    refreshLiveWorkoutNotification(
+                        date = today,
+                        exerciseId = activeExId,
+                        lastWeightKg = lastSet?.weightKg,
+                        lastReps = lastSet?.reps,
+                        justHitPr = false,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun refreshLiveWorkoutNotificationForToday(preferredExerciseId: Long?) {
+        if (_uiState.value.persistedSyncState?.liveWorkoutNotificationEnabled != true) return
+        val today = _uiState.value.today
+        val todayKey = today.toString()
+        val exerciseId = _uiState.value.activeExerciseIdByDate[todayKey]
+            ?: preferredExerciseId
+            ?: _uiState.value.queuedExercisesByDate[todayKey]?.firstOrNull()?.exerciseId
+        liveNotifJob?.cancel()
+        liveNotifJob = viewModelScope.launch {
+            val todaySets = withContext(Dispatchers.IO) {
+                runCatching {
+                    com.cutstepssync.data.db.AppDatabase.getInstance(getApplication())
+                        .workoutSetDao()
+                        .getSetsForDateOnce(todayKey)
+                }.getOrDefault(emptyList())
+            }
+            val resolvedExId = exerciseId ?: todaySets.lastOrNull()?.exerciseId
+            if (resolvedExId == null) {
+                WorkoutLiveNotification.dismiss(getApplication())
+                return@launch
+            }
+            val exercise = exercises.value.firstOrNull { it.id == resolvedExId }
+                ?: allExercises.value.firstOrNull { it.id == resolvedExId }
+            if (exercise == null) {
+                WorkoutLiveNotification.dismiss(getApplication())
+                return@launch
+            }
+            val lastForEx = todaySets.lastOrNull { it.exerciseId == resolvedExId }
+            val slot = _uiState.value.queuedExercisesByDate[todayKey]?.firstOrNull { it.exerciseId == resolvedExId }
+            WorkoutLiveNotification.syncOngoingWorkout(
+                context = getApplication(),
+                enabled = true,
+                date = todayKey,
+                exerciseId = resolvedExId,
+                exerciseName = exercise.name,
+                targetScheme = slot?.formatTargetScheme(exercise.type),
+                lastWeightKg = lastForEx?.weightKg,
+                lastReps = lastForEx?.reps,
+                completedSetsToday = todaySets.size,
+                justHitPr = false,
+            )
+        }
+    }
+
+    private fun refreshLiveWorkoutNotification(
+        date: LocalDate,
+        exerciseId: Long,
+        lastWeightKg: Double?,
+        lastReps: Int?,
+        justHitPr: Boolean,
+        knownTodayCount: Int? = null,
+    ) {
+        val enabled = _uiState.value.persistedSyncState?.liveWorkoutNotificationEnabled == true
+        if (!enabled) {
+            liveNotifJob?.cancel()
+            WorkoutLiveNotification.dismiss(getApplication())
+            return
+        }
+        val dateKey = date.toString()
+        val exercise = exercises.value.firstOrNull { it.id == exerciseId }
+            ?: allExercises.value.firstOrNull { it.id == exerciseId }
+            ?: return
+        val slot = _uiState.value.queuedExercisesByDate[dateKey]?.firstOrNull { it.exerciseId == exerciseId }
+        liveNotifJob?.cancel()
+        liveNotifJob = viewModelScope.launch {
+            val todayCount = knownTodayCount ?: withContext(Dispatchers.IO) {
+                runCatching {
+                    com.cutstepssync.data.db.AppDatabase.getInstance(getApplication())
+                        .workoutSetDao()
+                        .getSetsForDateOnce(dateKey)
+                        .size
+                }.getOrDefault(allSets.value.count { it.set.date == dateKey })
+            }
+            WorkoutLiveNotification.syncOngoingWorkout(
+                context = getApplication(),
+                enabled = true,
+                date = dateKey,
+                exerciseId = exerciseId,
+                exerciseName = exercise.name,
+                targetScheme = slot?.formatTargetScheme(exercise.type),
+                lastWeightKg = lastWeightKg,
+                lastReps = lastReps,
+                completedSetsToday = todayCount,
+                justHitPr = justHitPr,
+            )
         }
     }
 
@@ -1626,7 +1949,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         motionLevel: String = PersistedSyncState.DEFAULT_THEME_MOTION_LEVEL,
         companionId: String = PersistedSyncState.DEFAULT_GYM_COMPANION_ID,
         guidedSessions: Boolean = PersistedSyncState.DEFAULT_GUIDED_SESSIONS_ENABLED,
+        companionCosmeticId: String = PersistedSyncState.DEFAULT_COMPANION_COSMETIC_ID,
+        gyroParallaxEnabled: Boolean = PersistedSyncState.DEFAULT_GYRO_PARALLAX_ENABLED,
+        liveWorkoutNotificationEnabled: Boolean = PersistedSyncState.DEFAULT_LIVE_WORKOUT_NOTIFICATION_ENABLED,
+        circadianSkyEnabled: Boolean = PersistedSyncState.DEFAULT_CIRCADIAN_SKY_ENABLED,
+        liveWeatherCity: String = "",
     ) {
+        weatherJob?.cancel()
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 syncPreferences.setAppearance(
@@ -1634,14 +1963,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     motionLevel = motionLevel,
                     companionId = companionId,
                     guidedSessionsEnabled = guidedSessions,
+                    companionCosmeticId = companionCosmeticId,
+                    gyroParallaxEnabled = gyroParallaxEnabled,
+                    liveWorkoutNotificationEnabled = liveWorkoutNotificationEnabled,
+                    circadianSkyEnabled = circadianSkyEnabled,
+                    liveWeatherCity = liveWeatherCity,
                 )
                 syncPreferences.load()
             }
+            if (!liveWorkoutNotificationEnabled) {
+                WorkoutLiveNotification.dismiss(getApplication())
+            }
+            RepsCutStatusWidgetProvider.requestUpdate(getApplication())
             _uiState.update { state ->
                 state.copy(
                     persistedSyncState = loaded,
                     sessionModeByDate = if (!guidedSessions) emptyMap() else state.sessionModeByDate,
                 )
+            }
+            if (liveWeatherCity.isNotBlank()) {
+                refreshLiveWeatherIfNeeded(force = true)
             }
         }
     }
@@ -1679,6 +2020,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = getApplication(),
                     date = saved.date,
                 )
+                RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                 postMessage(
                     if (hasWebhookConfigured()) "Sleep saved · syncing in background" else "Sleep saved locally",
                 )
@@ -1704,6 +2046,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .onSuccess { replaced ->
                         if (replaced) {
                             BackgroundSyncWorker.enqueueBodySync(getApplication(), date)
+                            RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                             postMessage("Reset to Auto-Sleep")
                         } else {
                             postMessage("No auto-sleep window detected for $date; kept manual entry.")
@@ -1714,6 +2057,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { repository.clearSleepLocal(date) }
                     .onSuccess {
                         BackgroundSyncWorker.enqueueBodySync(getApplication(), date)
+                        RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                         postMessage("Sleep entry deleted")
                     }
                     .onFailure { err -> postMessage(err.message ?: "Could not delete sleep entry.") }
@@ -1764,6 +2108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }.onSuccess { snapshot ->
                         withContext(Dispatchers.IO) { syncPreferences.saveStepCounts(snapshot) }
                         val refreshedSync = withContext(Dispatchers.IO) { syncPreferences.load() }
+                        RepsCutStatusWidgetProvider.requestUpdate(getApplication())
                         _uiState.update {
                             it.copy(
                                 todaySteps = snapshot.todaySteps,
@@ -1778,6 +2123,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (usageGranted) {
                     launchAutoSleepCapture(currentToday)
+                }
+                if (saved.liveWeatherCity.isNotBlank()) {
+                    refreshLiveWeatherIfNeeded(force = false)
                 }
             } while (refreshPending)
         }
@@ -1838,20 +2186,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     stepsCoordinator.sync(isBackground = false)
                 }
                 val loaded = withContext(Dispatchers.IO) { syncPreferences.load() }
-                _uiState.update { state ->
-                    state.copy(
-                        todaySteps = outcome.snapshot?.todaySteps ?: state.todaySteps,
-                        yesterdaySteps = outcome.snapshot?.yesterdaySteps ?: state.yesterdaySteps,
-                        todayStepsDate = outcome.snapshot?.todayDate?.toString() ?: state.todayStepsDate,
-                        yesterdayStepsDate = outcome.snapshot?.yesterdayDate?.toString() ?: state.yesterdayStepsDate,
-                        persistedSyncState = loaded,
-                        pendingBannerMessage = if (outcome.succeeded) {
-                            "Steps synced."
-                        } else {
-                            outcome.responseSummary
-                        },
-                    )
-                }
+                    _uiState.update { state ->
+                        state.copy(
+                            todaySteps = outcome.snapshot?.todaySteps ?: state.todaySteps,
+                            yesterdaySteps = outcome.snapshot?.yesterdaySteps ?: state.yesterdaySteps,
+                            todayStepsDate = outcome.snapshot?.todayDate?.toString() ?: state.todayStepsDate,
+                            yesterdayStepsDate = outcome.snapshot?.yesterdayDate?.toString() ?: state.yesterdayStepsDate,
+                            persistedSyncState = loaded,
+                            pendingBannerMessage = if (outcome.succeeded) {
+                                "Steps synced."
+                            } else {
+                                outcome.responseSummary
+                            },
+                        )
+                    }
+                    RepsCutStatusWidgetProvider.requestUpdate(getApplication())
             } finally {
                 _uiState.update { it.copy(isSyncingSteps = false) }
             }

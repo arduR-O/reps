@@ -259,4 +259,21 @@ class WebhookClientTest {
         val prefixedSummary = WebhookClient.summarizeDisplayMessage("HTTP 200 — $giantHtml")
         assertEquals("HTTP 200 — Apps Script error: Script function not found: doGet", prefixedSummary)
     }
+
+    @Test
+    fun `malformed truncated JSON response is rejected and marked retryable`() {
+        val truncated = """{"ok": true, "rows": """
+        assertFalse(WebhookClient.isResponseBodyAccepted(truncated))
+        assertTrue(WebhookClient.isRetryableFailure(200, truncated))
+    }
+
+    @Test
+    fun `HTTP 307 redirect preserves POST only on same host and never cross-host`() {
+        val origin = "https://script.google.com/macros/s/AKfycb123/exec".toHttpUrl()
+        val sameHost = "https://script.google.com/macros/s/AKfycb456/exec".toHttpUrl()
+        val crossHost = "https://evil.example.com/steal".toHttpUrl()
+        assertTrue(WebhookClient.shouldPreservePostOnRedirect(307, sameHost, sourceUrl = origin))
+        assertFalse(WebhookClient.shouldPreservePostOnRedirect(307, crossHost, sourceUrl = origin))
+        assertFalse(WebhookClient.shouldPreservePostOnRedirect(308, crossHost, sourceUrl = origin))
+    }
 }

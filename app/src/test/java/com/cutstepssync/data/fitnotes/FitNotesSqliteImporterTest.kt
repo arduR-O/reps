@@ -274,6 +274,53 @@ class FitNotesSqliteImporterTest {
         }
     }
 
+    @Test
+    fun `imports Reps v5 SQLite backup preserving calories, protein, nutrition-only days, and template superset groups`() = runBlocking {
+        val v5DbFile = File.createTempFile("reps_v5_backup_", ".db", app.cacheDir)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(v5DbFile, null).use { db ->
+                db.execSQL("CREATE TABLE exercises (id INTEGER PRIMARY KEY, name TEXT, category TEXT, type TEXT, notes TEXT, isArchived INTEGER)")
+                db.execSQL("CREATE TABLE workout_sets (id INTEGER PRIMARY KEY, date TEXT, exerciseId INTEGER, setOrder INTEGER, weightKg REAL, reps INTEGER, distance REAL, distanceUnit TEXT, durationSec INTEGER, comment TEXT, timestamp INTEGER)")
+                db.execSQL("CREATE TABLE templates (id INTEGER PRIMARY KEY, name TEXT, accentColorHex TEXT, sortOrder INTEGER, lastUsedDate TEXT)")
+                db.execSQL("CREATE TABLE template_exercises (id INTEGER PRIMARY KEY, templateId INTEGER, exerciseId INTEGER, sortOrder INTEGER, targetSets INTEGER, targetReps INTEGER, targetRepsMax INTEGER, supersetGroup INTEGER)")
+                db.execSQL("CREATE TABLE body_metrics (date TEXT PRIMARY KEY, weightKg REAL, waistCm REAL, sleepHours REAL, notes TEXT, sleepStartMinutes INTEGER, sleepEndMinutes INTEGER, sleepSource TEXT, weightTimeMinutes INTEGER, waistTimeMinutes INTEGER, caloriesKcal INTEGER, proteinGrams REAL)")
+
+                db.execSQL("INSERT INTO exercises VALUES (1, 'EZ-Bar Curl', 'Biceps', 'WEIGHT_REPS', '', 0)")
+                db.execSQL("INSERT INTO exercises VALUES (2, 'Cable Pushdown', 'Triceps', 'WEIGHT_REPS', '', 0)")
+                db.execSQL("INSERT INTO templates VALUES (1, 'Arms SS', '#38BDF8', 0, '2026-12-30')")
+                db.execSQL("INSERT INTO template_exercises VALUES (1, 1, 1, 0, 3, 10, 12, 1)")
+                db.execSQL("INSERT INTO template_exercises VALUES (2, 1, 2, 1, 3, 10, 12, 1)")
+                // Day 1: full row + nutrition; Day 2: nutrition-only row; Day 3: note-only row
+                db.execSQL("INSERT INTO body_metrics VALUES ('2026-12-29', 96.4, 88.0, 7.6, 'cut', 1410, 425, 'AUTO', 460, 462, 1850, 152.5)")
+                db.execSQL("INSERT INTO body_metrics VALUES ('2026-12-30', NULL, NULL, NULL, NULL, NULL, NULL, 'MANUAL', NULL, NULL, 1790, 148.0)")
+                db.execSQL("INSERT INTO body_metrics VALUES ('2026-12-31', NULL, NULL, NULL, 'Deload travel day', NULL, NULL, 'MANUAL', NULL, NULL, NULL, NULL)")
+            }
+
+            val summary = repository.importFitNotesSqliteFile(v5DbFile)
+            assertEquals(3, summary.importedBodyMetrics)
+            assertEquals(1, summary.importedTemplates)
+
+            val metricsByDate = repository.observeBodyMetrics().first().associateBy { it.date }
+            val dec29 = metricsByDate.getValue("2026-12-29")
+            assertEquals(1850, dec29.caloriesKcal)
+            assertEquals(152.5, dec29.proteinGrams!!, 0.01)
+
+            val dec30 = metricsByDate.getValue("2026-12-30")
+            assertEquals(null, dec30.weightKg)
+            assertEquals(1790, dec30.caloriesKcal)
+            assertEquals(148.0, dec30.proteinGrams!!, 0.01)
+
+            val dec31 = metricsByDate.getValue("2026-12-31")
+            assertEquals(null, dec31.weightKg)
+            assertEquals("Deload travel day", dec31.notes)
+
+            val tpl = repository.observeTemplates().first().single { it.template.name == "Arms SS" }
+            assertEquals(listOf(1, 1), tpl.orderedItems.map { it.templateExercise.supersetGroup })
+        } finally {
+            v5DbFile.delete()
+        }
+    }
+
     private fun createSyntheticFitNotesBackup(file: File) {
         if (file.exists()) file.delete()
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->

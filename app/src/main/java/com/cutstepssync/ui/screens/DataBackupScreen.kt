@@ -86,6 +86,7 @@ import com.cutstepssync.ui.components.RepsModalBottomSheet
 import com.cutstepssync.ui.components.TabularText
 import com.cutstepssync.ui.components.formatKgCompact
 import com.cutstepssync.ui.theme.AmbientThemeBackdrop
+import com.cutstepssync.ui.theme.CompanionCosmeticId
 import com.cutstepssync.ui.theme.CompanionMood
 import com.cutstepssync.ui.theme.GymCompanionBadge
 import com.cutstepssync.ui.theme.GymCompanionId
@@ -120,6 +121,7 @@ fun SettingsScreen(
     onOpenSyncHub: () -> Unit,
     onOpenBackupData: () -> Unit,
     onSetGuidedSessionsEnabled: (Boolean) -> Unit = {},
+    onSetLiveWorkoutNotificationEnabled: (Boolean) -> Unit = {},
     onSetBarbellWeightKg: (Double) -> Unit,
     onSetAvailablePlatesKg: (List<Double>) -> Unit = {},
     onSetSleepTargetHours: (Double) -> Unit,
@@ -127,6 +129,8 @@ fun SettingsScreen(
     onEnableUsageAccess: () -> Unit = {},
     onRecalculateAutoSleep: (() -> Unit)? = null,
     onSetWebhookConfig: (String?, String?) -> Unit,
+    onSetSheetWeightPullEnabled: (Boolean) -> Unit = {},
+    onPullSheetBodyNow: (() -> Unit)? = null,
     onResetClassicExperience: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -141,17 +145,31 @@ fun SettingsScreen(
     val sleepTarget = persistedSyncState?.sleepTargetHours ?: 7.5
     val sleepOffset = persistedSyncState?.sleepFallAsleepOffsetMinutes ?: 10
     val guidedSessions = persistedSyncState?.guidedSessionsEnabled == true
+    val liveWorkoutCard = persistedSyncState?.liveWorkoutNotificationEnabled == true
     val activePaletteId = RepsPaletteId.fromId(persistedSyncState?.themePaletteId)
-    val activePalette = RepsPalettes.forId(activePaletteId)
+    val activePalette = remember(activePaletteId) {
+        RepsPalettes.forId(activePaletteId)
+    }
     val activeMotionLevel = ThemeMotionLevel.fromId(persistedSyncState?.themeMotionLevel)
     val activeCompanionId = GymCompanionId.fromId(persistedSyncState?.gymCompanionId)
+    val activeCosmeticId = CompanionCosmeticId.fromId(persistedSyncState?.companionCosmeticId)
+    val gyroParallax = persistedSyncState?.gyroParallaxEnabled == true
+    val circadianSky = persistedSyncState?.circadianSkyEnabled == true
+    val liveWeatherCity = persistedSyncState?.liveWeatherCity.orEmpty()
+    val sheetWeightPull = persistedSyncState?.sheetWeightPullEnabled == true
+    val sheetPullSummary = persistedSyncState?.lastBodyPullSummary.orEmpty()
     val webhookUrl = persistedSyncState?.webhookUrl ?: WebhookClient.DEFAULT_ENDPOINT_URL
     val webhookToken = persistedSyncState?.webhookToken ?: WebhookClient.DEFAULT_TOKEN
 
     val isCustomized = activePaletteId != RepsPaletteId.CARBON ||
         activeCompanionId != GymCompanionId.NONE ||
+        activeCosmeticId != CompanionCosmeticId.NONE ||
+        gyroParallax ||
+        circadianSky ||
+        liveWeatherCity.isNotBlank() ||
         (activePaletteId.isAnimated && activeMotionLevel != ThemeMotionLevel.SUBTLE) ||
-        guidedSessions
+        guidedSessions ||
+        liveWorkoutCard
 
     val webhookConfigured = webhookUrl.isNotBlank()
     val anySyncError = webhookConfigured && (
@@ -227,7 +245,7 @@ fun SettingsScreen(
                     },
                 ) {
                     Text(
-                        text = "Classic",
+                        text = "Classic UI",
                         style = MaterialTheme.typography.labelLarge,
                         color = RepsColors.Accent,
                     )
@@ -267,6 +285,17 @@ fun SettingsScreen(
                             onCheckedChange = { enabled ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSetGuidedSessionsEnabled(enabled)
+                            },
+                        )
+                        SettingsInsetDivider()
+                        SettingsSwitchRow(
+                            icon = RepsIcons.FitnessCenter,
+                            title = "Lockscreen Live Card",
+                            subtitle = "Active lift & 1-tap Repeat Set on lockscreen",
+                            checked = liveWorkoutCard,
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSetLiveWorkoutNotificationEnabled(enabled)
                             },
                         )
                         SettingsInsetDivider()
@@ -396,6 +425,27 @@ fun SettingsScreen(
                             subtitle = webhookSummary,
                             onClick = { showWebhookDialog = true },
                         )
+                        SettingsInsetDivider()
+                        SettingsSwitchRow(
+                            icon = RepsIcons.CloudSync,
+                            title = "Pull Weight & Macros from Sheet",
+                            subtitle = if (sheetWeightPull && sheetPullSummary.isNotBlank()) {
+                                sheetPullSummary
+                            } else {
+                                "Sheet owns weight/kcal · Reps owns workouts & sleep"
+                            },
+                            checked = sheetWeightPull,
+                            onCheckedChange = onSetSheetWeightPullEnabled,
+                        )
+                        if (sheetWeightPull && webhookUrl.isNotBlank() && onPullSheetBodyNow != null) {
+                            SettingsInsetDivider()
+                            SettingsLinkRow(
+                                icon = RepsIcons.SwapHoriz,
+                                title = "Pull from Sheet Now",
+                                subtitle = "Fetch last 60 days of weight, kcal & protein",
+                                onClick = onPullSheetBodyNow,
+                            )
+                        }
                     }
                 }
             }
@@ -657,7 +707,7 @@ private fun AppearanceHeroBanner(
         if (companionId != GymCompanionId.NONE) {
             append(" · ${companionId.label}")
         } else {
-            append(" · ${RepsPaletteId.entries.size} themes")
+            append(" · ${RepsPaletteId.CURATED_ENTRIES.size} themes")
         }
     }
     Box(

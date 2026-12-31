@@ -27,8 +27,8 @@ android {
         applicationId = "com.cutstepssync"
         minSdk = 28
         targetSdk = 35
-        versionCode = 9
-        versionName = "3.1.0"
+        versionCode = 10
+        versionName = "5.0.0"
         buildConfigField("String", "DEFAULT_WEBHOOK_URL", "\"${localPropString("REPS_WEBHOOK_URL")}\"")
         buildConfigField("String", "DEFAULT_WEBHOOK_TOKEN", "\"${localPropString("REPS_WEBHOOK_TOKEN")}\"")
     }

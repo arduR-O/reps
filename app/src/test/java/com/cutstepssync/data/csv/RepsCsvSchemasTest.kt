@@ -392,4 +392,119 @@ class RepsCsvSchemasTest {
         assertEquals(12, loaded.sleepFallAsleepOffsetMinutes)
         assertEquals("pitch", loaded.themePaletteId)
     }
+
+    @Test
+    fun `clearing body check-in or sleep preserves pulled calories and protein while deleting truly empty rows`() = runBlocking {
+        // Seed a day containing pulled Sheet macros + weigh-in + sleep
+        repository.saveBodyMetricLocal(
+            com.cutstepssync.data.db.BodyMetricEntity(
+                date = "2026-12-25",
+                weightKg = 98.5,
+                weightTimeMinutes = 460,
+                sleepHours = 7.5,
+                sleepStartMinutes = 1410,
+                sleepEndMinutes = 420,
+                caloriesKcal = 1850,
+                proteinGrams = 152.5,
+            ),
+            sleepEdited = true,
+        )
+
+        // Updating sleep via saveBodyMetricLocal must preserve weigh-in time and pulled macros
+        repository.saveBodyMetricLocal(
+            com.cutstepssync.data.db.BodyMetricEntity(
+                date = "2026-12-25",
+                sleepHours = 8.0,
+            ),
+            sleepEdited = true,
+        )
+        val afterSleepSave = roomDb.bodyMetricDao().getByDate("2026-12-25")!!
+        assertEquals(460, afterSleepSave.weightTimeMinutes)
+        assertEquals(1850, afterSleepSave.caloriesKcal)
+        assertEquals(152.5, afterSleepSave.proteinGrams!!, 0.01)
+
+        // Clearing weight & waist must NOT wipe caloriesKcal/proteinGrams
+        val afterClearWeight = repository.updateBodyCheckInLocal("2026-12-25", weightKg = null, waistCm = null)
+        assertEquals(1850, afterClearWeight!!.caloriesKcal)
+        assertEquals(152.5, afterClearWeight.proteinGrams!!, 0.01)
+
+        // Clearing sleep as well still retains the row because macros remain
+        val afterClearSleep = repository.clearSleepLocal("2026-12-25")
+        assertEquals(1850, afterClearSleep!!.caloriesKcal)
+        assertEquals(152.5, afterClearSleep.proteinGrams!!, 0.01)
+
+        // A row with ONLY weight deletes cleanly once weight is cleared
+        repository.updateBodyCheckInLocal("2026-12-26", weightKg = 97.9, waistCm = null)
+        val deletedRow = repository.updateBodyCheckInLocal("2026-12-26", weightKg = null, waistCm = null)
+        assertEquals(null, deletedRow)
+        assertEquals(null, roomDb.bodyMetricDao().getByDate("2026-12-26"))
+    }
+
+    @Test
+    fun `v5 ZIP backup preserves superset groups, Sheet macros, and restores explicit false or empty toggles onto dirty prefs`() = runBlocking {
+        prefs.setSheetWeightPullEnabled(false)
+        prefs.setCircadianSkyEnabled(false)
+        prefs.setGyroParallaxEnabled(false)
+        prefs.setLiveWorkoutNotificationEnabled(false)
+        prefs.setCompanionCosmeticId("none")
+        prefs.setLiveWeatherCity("")
+
+        val curl = repository.createExercise("EZ-Bar Curl", "Biceps", ExerciseType.WEIGHT_REPS)
+        val pushdown = repository.createExercise("Cable Pushdown", "Triceps", ExerciseType.WEIGHT_REPS)
+        repository.saveTemplate(
+            name = "Arms SS",
+            accentColorHex = "#38BDF8",
+            exercises = listOf(
+                TemplateExerciseEntity(templateId = 0, exerciseId = curl.id, sortOrder = 0, targetSets = 3, targetReps = 10, targetRepsMax = 12, supersetGroup = 1),
+                TemplateExerciseEntity(templateId = 0, exerciseId = pushdown.id, sortOrder = 1, targetSets = 3, targetReps = 10, targetRepsMax = 12, supersetGroup = 1),
+            ),
+        )
+        repository.saveBodyMetricLocal(
+            com.cutstepssync.data.db.BodyMetricEntity(
+                date = "2026-12-28",
+                caloriesKcal = 1790,
+                proteinGrams = 148.0,
+            ),
+            sleepEdited = false,
+        )
+
+        val zipBytes = ByteArrayOutputStream().use { out ->
+            repository.exportAllCsvZip(out)
+            out.toByteArray()
+        }
+
+        // Dirty prefs on destination device (all toggles turned ON, city set) before restore
+        prefs.setSheetWeightPullEnabled(true)
+        prefs.setCircadianSkyEnabled(true)
+        prefs.setGyroParallaxEnabled(true)
+        prefs.setLiveWorkoutNotificationEnabled(true)
+        prefs.setCompanionCosmeticId("iron_crown")
+        prefs.setLiveWeatherCity("Bengaluru")
+
+        val freshDb = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val freshRepo = WorkoutRepository(context = app, db = freshDb, syncPreferences = prefs)
+        try {
+            freshRepo.importAllCsvZip(ByteArrayInputStream(zipBytes))
+
+            val restoredTpl = freshDb.templateDao().getTemplatesWithExercisesOnce().single { it.template.name == "Arms SS" }
+            assertEquals(listOf(1, 1), restoredTpl.orderedItems.map { it.templateExercise.supersetGroup })
+
+            val restoredBody = freshDb.bodyMetricDao().getByDate("2026-12-28")!!
+            assertEquals(1790, restoredBody.caloriesKcal)
+            assertEquals(148.0, restoredBody.proteinGrams!!, 0.01)
+
+            // Every dirty toggle must have been cleanly restored back to false / none / empty!
+            val restoredState = prefs.load()
+            assertFalse(restoredState.sheetWeightPullEnabled)
+            assertFalse(restoredState.circadianSkyEnabled)
+            assertFalse(restoredState.gyroParallaxEnabled)
+            assertFalse(restoredState.liveWorkoutNotificationEnabled)
+            assertEquals("none", restoredState.companionCosmeticId)
+            assertEquals("", restoredState.liveWeatherCity)
+        } finally {
+            freshDb.close()
+        }
+    }
 }

@@ -86,13 +86,14 @@ internal fun DrawScope.drawAbyssalDriftDynamic(
     previewMode: Boolean,
     scratch: DynamicSceneScratch,
     brushes: DynamicWorldBrushes,
+    hasGpuShader: Boolean = false,
 ) {
     val w = size.width.coerceAtLeast(1f)
     val h = size.height.coerceAtLeast(1f)
     val path = scratch.path
 
-    // 1. Soft feathered turquoise volumetric god-rays piercing down from the surface (zero sharp edges, zero per-frame allocs!)
-    val rayBrush = brushes.abyssalRayBrush
+    // 1. Soft feathered turquoise volumetric god-rays (rendered via AGSL volumetric shafts on API 33+)
+    val rayBrush = if (hasGpuShader) null else brushes.abyssalRayBrush
     if (rayBrush != null) {
         val rayEndY = h * (if (previewMode) 0.90f else 0.80f)
         for (idx in ABYSSAL_RAY_TOPS.indices) {
@@ -561,26 +562,29 @@ internal fun DrawScope.drawAerialTideDynamic(
     isVivid: Boolean,
     previewMode: Boolean,
     scratch: DynamicSceneScratch,
+    hasGpuShader: Boolean = false,
 ) {
     val w = size.width.coerceAtLeast(1f)
     val h = size.height.coerceAtLeast(1f)
     val sandStartY = if (previewMode) h * 0.54f else h * 0.72f
     val path = scratch.path
 
-    // 1. Subtle sunlit caustic shimmer glints dancing in the crystal turquoise shallows
-    val causticCount = if (isVivid || previewMode) 16 else 10
-    for (i in 0 until causticCount) {
-        val cx = w * (0.08f + hash01(i + 15, 2) * 0.78f)
-        val cy = (if (previewMode) h * (0.14f + hash01(i + 29, 3) * 0.42f) else h * (0.50f + hash01(i + 29, 3) * 0.22f))
-        val shimmer = 0.35f + 0.65f * sin(elapsedSec * (1.8 + (i % 3) * 0.5) + i * 1.4).toFloat()
-        val rx = (8f + (i % 4) * 5f) * density * (if (previewMode) 0.55f else 1f)
-        val ry = rx * 0.42f
-        drawOval(
-            color = Color.White.copy(alpha = (0.16f * shimmer * intensity).coerceAtMost(0.24f)),
-            topLeft = Offset(cx - rx * 0.5f, cy - ry * 0.5f),
-            size = Size(rx, ry),
-            style = scratch.thinStroke,
-        )
+    // 1. Sunlit caustic glints (rendered natively via Voronoi AGSL shader on API 33+)
+    if (!hasGpuShader) {
+        val causticCount = if (isVivid || previewMode) 16 else 10
+        for (i in 0 until causticCount) {
+            val cx = w * (0.08f + hash01(i + 15, 2) * 0.78f)
+            val cy = (if (previewMode) h * (0.14f + hash01(i + 29, 3) * 0.42f) else h * (0.50f + hash01(i + 29, 3) * 0.22f))
+            val shimmer = 0.35f + 0.65f * sin(elapsedSec * (1.8 + (i % 3) * 0.5) + i * 1.4).toFloat()
+            val rx = (8f + (i % 4) * 5f) * density * (if (previewMode) 0.55f else 1f)
+            val ry = rx * 0.42f
+            drawOval(
+                color = Color.White.copy(alpha = (0.16f * shimmer * intensity).coerceAtMost(0.24f)),
+                topLeft = Offset(cx - rx * 0.5f, cy - ry * 0.5f),
+                size = Size(rx, ry),
+                style = scratch.thinStroke,
+            )
+        }
     }
 
     // 2. Graceful deep-seabed manta ray shadow gliding slowly across the turquoise shallows!
@@ -630,15 +634,20 @@ internal fun DrawScope.drawAerialTideDynamic(
             )
         }
 
-        // Translucent turquoise surf sheet
-        buildSurfWavePath(path, w, h, sandStartY, pushPx, elapsedSec + wIdx * 1.9, closedBottom = true)
+        // Build curved shoreline once and reuse for both translucent surf sheet & crisp seafoam crest!
+        buildSurfWavePath(path, w, h, sandStartY, pushPx, elapsedSec + wIdx * 1.9, closedBottom = false)
+        val fillPath = scratch.pathAux
+        fillPath.rewind()
+        fillPath.addPath(path)
+        fillPath.lineTo(w, 0f)
+        fillPath.lineTo(0f, 0f)
+        fillPath.close()
         drawPath(
-            path = path,
+            path = fillPath,
             color = Color(0xFF2CB9CC).copy(alpha = (0.32f + wIdx * 0.10f) * (0.55f + 0.45f * reach)),
         )
 
         // Crisp lacy white seafoam crest tracing the curved scalloped shoreline!
-        buildSurfWavePath(path, w, h, sandStartY, pushPx, elapsedSec + wIdx * 1.9, closedBottom = false)
         drawPath(
             path = path,
             color = Color.White.copy(alpha = (foamAlpha * 0.88f).coerceAtMost(0.94f)),
@@ -692,6 +701,287 @@ private fun buildSurfWavePath(
         path.lineTo(w, 0f)
         path.lineTo(0f, 0f)
         path.close()
+    }
+}
+
+// ============================================================================
+// WORLD 8: AURORA FJORD (Volumetric Nordic Curtains · Glacial Mirror Lake)
+// ============================================================================
+
+private val FJORD_STAR_X = floatArrayOf(0.09f, 0.21f, 0.34f, 0.47f, 0.62f, 0.74f, 0.86f, 0.93f, 0.15f, 0.56f, 0.79f, 0.39f)
+private val FJORD_STAR_Y = floatArrayOf(0.54f, 0.58f, 0.52f, 0.56f, 0.51f, 0.59f, 0.53f, 0.57f, 0.63f, 0.61f, 0.64f, 0.60f)
+
+internal fun buildAuroraFjordStaticCache(
+    palette: RepsPalette,
+    size: Size,
+    density: Float,
+    previewMode: Boolean,
+    intensity: Float,
+): StaticWorldCache {
+    val w = size.width.coerceAtLeast(1f)
+    val h = size.height.coerceAtLeast(1f)
+    val horizonY = if (previewMode) h * 0.66f else h * 0.77f
+    val peakH = if (previewMode) h * 0.24f else h * 0.11f
+
+    val skyBrush = Brush.verticalGradient(
+        0.0f to Color(0xFF02060E),
+        0.48f to Color(0xFF061322),
+        0.74f to Color(0xFF0B2536),
+        1.0f to Color(0xFF030A14),
+    )
+    val lakeBrush = Brush.verticalGradient(
+        colors = listOf(Color(0xFF081B2C), Color(0xFF040D18), Color(0xFF02050B)),
+        startY = horizonY,
+        endY = h,
+    )
+
+    // Steep jagged Norwegian fjord walls flanking a deep glacial channel
+    val farFjord = Path().apply {
+        moveTo(0f, horizonY)
+        lineTo(0f, horizonY - peakH * 0.88f)
+        lineTo(w * 0.14f, horizonY - peakH * 1.05f)
+        lineTo(w * 0.29f, horizonY - peakH * 0.34f)
+        lineTo(w * 0.44f, horizonY - peakH * 0.52f)
+        lineTo(w * 0.58f, horizonY - peakH * 0.20f)
+        lineTo(w * 0.74f, horizonY - peakH * 0.94f)
+        lineTo(w * 0.89f, horizonY - peakH * 0.66f)
+        lineTo(w, horizonY - peakH * 0.82f)
+        lineTo(w, horizonY + 2f)
+        close()
+    }
+    val nearFjord = Path().apply {
+        moveTo(0f, horizonY)
+        lineTo(0f, horizonY - peakH * 0.48f)
+        lineTo(w * 0.22f, horizonY - peakH * 0.62f)
+        lineTo(w * 0.42f, horizonY + 2f)
+        lineTo(w * 0.62f, horizonY + 2f)
+        lineTo(w * 0.78f, horizonY - peakH * 0.54f)
+        lineTo(w, horizonY - peakH * 0.32f)
+        lineTo(w, horizonY + 2f)
+        close()
+    }
+
+    // Soft atmospheric glacial fjord mist blending the mountains seamlessly into the mirror lake
+    val mistHalfH = (if (previewMode) h * 0.08f else h * 0.055f).coerceAtLeast(12f * density)
+    val horizonMistBrush = Brush.verticalGradient(
+        0.0f to Color.Transparent,
+        0.46f to Color(0xFF1A5A5E).copy(alpha = 0.24f * intensity),
+        0.54f to Color(0xFF2B7A78).copy(alpha = 0.18f * intensity),
+        1.0f to Color.Transparent,
+        startY = horizonY - mistHalfH,
+        endY = horizonY + mistHalfH,
+    )
+
+    return StaticWorldCache.CustomDraw {
+        drawRect(brush = skyBrush, size = size)
+        drawPath(farFjord, color = Color(0xFF0B1C2D))
+        drawPath(nearFjord, color = Color(0xFF060F1A))
+        // Soft glacial snow-ridge edge highlight catching emerald & violet aurora
+        drawLine(Color(0xFF4FF2B8).copy(alpha = 0.24f * intensity), Offset(0f, horizonY - peakH * 0.48f), Offset(w * 0.22f, horizonY - peakH * 0.62f), strokeWidth = 1.0f * density)
+        drawLine(Color(0xFF9C7DFF).copy(alpha = 0.22f * intensity), Offset(w * 0.78f, horizonY - peakH * 0.54f), Offset(w, horizonY - peakH * 0.32f), strokeWidth = 1.0f * density)
+
+        // Glacial mirror lake below horizon + mist veil softening the shoreline seam
+        drawRect(brush = lakeBrush, topLeft = Offset(0f, horizonY), size = Size(w, h - horizonY))
+        drawRect(
+            brush = horizonMistBrush,
+            topLeft = Offset(0f, horizonY - mistHalfH),
+            size = Size(w, mistHalfH * 2f),
+        )
+    }
+}
+
+internal fun DrawScope.drawAuroraFjordDynamic(
+    palette: RepsPalette,
+    elapsedSec: Double,
+    intensity: Float,
+    isVivid: Boolean,
+    previewMode: Boolean,
+    scratch: DynamicSceneScratch,
+    burst: Float = 0f,
+    hasGpuShader: Boolean = false,
+) {
+    val w = size.width.coerceAtLeast(1f)
+    val h = size.height.coerceAtLeast(1f)
+    val horizonY = if (previewMode) h * 0.66f else h * 0.77f
+    val lakeH = (h - horizonY).coerceAtLeast(1f)
+    val path = scratch.path
+
+    // 1. Subtle crisp Nordic arctic stars above the fjord
+    for (i in FJORD_STAR_X.indices) {
+        val sx = w * FJORD_STAR_X[i]
+        val sy = if (previewMode) h * (0.14f + (i % 5) * 0.08f) else h * FJORD_STAR_Y[i]
+        val tw = 0.35f + 0.65f * (0.5f + 0.5f * sin(elapsedSec * (1.4 + (i % 3) * 0.5) + i * 1.7).toFloat())
+        drawCircle(Color(0xFFE4F6FF).copy(alpha = (0.68f * tw * intensity).coerceAtMost(0.85f)), radius = 1.1f * density, center = Offset(sx, sy))
+    }
+
+    // 2. Layered undulating vertical-ray solar curtains & aurora lake ripples (rendered on GPU via AGSL on API 33+)
+    if (!hasGpuShader) {
+        val curtainCount = 2
+        val steps = 18
+        for (cIdx in 0 until curtainCount) {
+            val baseY = horizonY - h * (if (previewMode) 0.22f + cIdx * 0.10f else 0.115f + cIdx * 0.048f)
+            val rayH = h * (if (previewMode) 0.26f else 0.105f) * (1f + burst * 0.35f)
+            val tint = when {
+                burst > 0.25f && cIdx == 1 -> Color(0xFFFFCA6E)
+                cIdx == 0 -> palette.ambientPrimary
+                else -> palette.ambientSecondary
+            }
+            path.rewind()
+            for (s in 0..steps) {
+                val f = s / steps.toFloat()
+                val x = f * w
+                val wave = sin(f * 5.2 + elapsedSec * (0.65 + cIdx * 0.25) + cIdx * 1.8).toFloat() * h * (if (previewMode) 0.055f else 0.024f)
+                val fold = cos(f * 9.5 - elapsedSec * 0.9 + cIdx).toFloat() * h * 0.010f
+                val y = baseY + wave + fold
+                if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            for (s in steps downTo 0) {
+                val f = s / steps.toFloat()
+                val x = f * w
+                val wave = sin(f * 5.2 + elapsedSec * (0.65 + cIdx * 0.25) + cIdx * 1.8).toFloat() * h * (if (previewMode) 0.055f else 0.024f)
+                val fold = cos(f * 9.5 - elapsedSec * 0.9 + cIdx).toFloat() * h * 0.010f
+                val yTop = baseY + wave + fold - rayH * (0.65f + 0.35f * sin(f * 6.0 + elapsedSec).toFloat())
+                path.lineTo(x, yTop)
+            }
+            path.close()
+            drawPath(path, color = tint.copy(alpha = ((0.18f + cIdx * 0.05f + burst * 0.14f) * intensity).coerceAtMost(0.42f)))
+
+            // Crisp luminous lower curtain edge ribbon
+            path.rewind()
+            for (s in 0..steps) {
+                val f = s / steps.toFloat()
+                val x = f * w
+                val wave = sin(f * 5.2 + elapsedSec * (0.65 + cIdx * 0.25) + cIdx * 1.8).toFloat() * h * (if (previewMode) 0.055f else 0.024f)
+                val fold = cos(f * 9.5 - elapsedSec * 0.9 + cIdx).toFloat() * h * 0.010f
+                val y = baseY + wave + fold
+                if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, color = tint.copy(alpha = ((0.55f + burst * 0.25f) * intensity).coerceAtMost(0.86f)), style = scratch.medStroke)
+        }
+
+        val reflSlices = if (previewMode) 5 else 9
+        for (s in 0 until reflSlices) {
+            val frac = (s + 0.5f) / reflSlices.toFloat()
+            val ry = horizonY + lakeH * (0.08f + frac * 0.78f)
+            val wobble = sin(elapsedSec * 2.1 + s * 1.4).toFloat() * (4f + frac * 8f) * density
+            val rw = w * (0.28f + frac * 0.26f)
+            val col = if (s % 2 == 0) palette.ambientPrimary else palette.ambientSecondary
+            drawLine(
+                color = col.copy(alpha = ((0.20f - frac * 0.14f) * intensity).coerceIn(0.02f, 0.28f)),
+                start = Offset(w * 0.52f - rw * 0.5f + wobble, ry),
+                end = Offset(w * 0.52f + rw * 0.5f + wobble, ry),
+                strokeWidth = (2.0f - frac * 0.7f) * density,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+// ============================================================================
+// WORLD 9: LIQUID PRISM (OLED Iridescent Ferrofluid · Touch-Reactive Ripples)
+// ============================================================================
+
+internal fun buildLiquidPrismStaticCache(
+    palette: RepsPalette,
+    size: Size,
+    density: Float,
+    previewMode: Boolean,
+    intensity: Float,
+): StaticWorldCache {
+    val w = size.width.coerceAtLeast(1f)
+    val h = size.height.coerceAtLeast(1f)
+    val baseBrush = Brush.verticalGradient(
+        0.0f to Color(0xFF010104),
+        0.52f to Color(0xFF04050D),
+        0.82f to Color(0xFF090B1A),
+        1.0f to Color(0xFF020206),
+    )
+    val sheenGlow = Brush.radialGradient(
+        colors = listOf(
+            Color(0xFF6CE0FF).copy(alpha = 0.14f * intensity),
+            Color(0xFFE07BFF).copy(alpha = 0.08f * intensity),
+            Color.Transparent,
+        ),
+        center = Offset(w * 0.54f, if (previewMode) h * 0.54f else h * 0.74f),
+        radius = w * 0.62f,
+    )
+    return StaticWorldCache.CustomDraw {
+        drawRect(brush = baseBrush, size = size)
+        drawRect(brush = sheenGlow, size = size)
+    }
+}
+
+internal fun DrawScope.drawLiquidPrismDynamic(
+    palette: RepsPalette,
+    elapsedSec: Double,
+    intensity: Float,
+    isVivid: Boolean,
+    previewMode: Boolean,
+    scratch: DynamicSceneScratch,
+    burst: Float = 0f,
+    touchFrac: Offset = Offset(0.5f, 0.72f),
+) {
+    val w = size.width.coerceAtLeast(1f)
+    val h = size.height.coerceAtLeast(1f)
+    val path = scratch.path
+    val ribbons = if (isVivid || previewMode) 6 else 4
+    val baseStageY = if (previewMode) h * 0.36f else h * 0.60f
+    val stageSpan = if (previewMode) h * 0.58f else h * 0.32f
+    val steps = 18
+
+    // Sculpted obsidian ferrofluid crests with thin-film iridescent cyan/violet/copper edge glints
+    for (rIdx in 0 until ribbons) {
+        val rf = rIdx / ribbons.toFloat()
+        val cy = baseStageY + rf * stageSpan
+        val amp = (if (previewMode) 12f else 18f) * density * (0.75f + 0.35f * rf)
+        val tint = when (rIdx % 3) {
+            0 -> Color(0xFF6CE0FF)
+            1 -> Color(0xFFE07BFF)
+            else -> Color(0xFFF8B862)
+        }
+        path.rewind()
+        for (s in 0..steps) {
+            val f = s / steps.toFloat()
+            val x = f * w
+            val w1 = sin(f * 4.8 + elapsedSec * (0.75 + rIdx * 0.14) + rIdx * 1.1).toFloat()
+            val w2 = cos(f * 8.2 - elapsedSec * 0.55 + rIdx * 1.9).toFloat() * 0.45f
+            val y = cy + (w1 + w2) * amp
+            if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        // Soft glossy dark fluid body fill beneath crest
+        val fillPath = scratch.pathAux
+        fillPath.rewind()
+        fillPath.addPath(path)
+        fillPath.lineTo(w, h)
+        fillPath.lineTo(0f, h)
+        fillPath.close()
+        drawPath(fillPath, color = Color(0xFF060712).copy(alpha = 0.58f))
+
+        // Glowing thin-film specular rim highlight + soft molten metallic sheen ribbon along crest
+        val rimAlpha = ((0.42f + 0.18f * sin(elapsedSec * 1.6 + rIdx).toFloat() + burst * 0.28f) * intensity).coerceIn(0.12f, 0.86f)
+        drawPath(path, color = tint.copy(alpha = rimAlpha * 0.22f), style = scratch.wetSandStroke)
+        drawPath(path, color = tint.copy(alpha = rimAlpha * 0.42f), style = scratch.kelpStroke)
+        drawPath(path, color = tint.copy(alpha = rimAlpha), style = scratch.medStroke)
+    }
+
+    // Expanding iridescent interference ripple radiating from the user's Save/PR tap!
+    if (burst > 0.02f) {
+        val cx = w * touchFrac.x
+        val cy = (if (previewMode) h * 0.52f else h * touchFrac.y.coerceIn(0.45f, 0.86f))
+        val prog = 1f - burst
+        val radius = (22f + prog * w * 0.65f) * (if (previewMode) 0.55f else 1f)
+        drawCircle(
+            color = Color(0xFFF8B862).copy(alpha = (burst * 0.65f).coerceAtMost(0.75f)),
+            radius = radius,
+            center = Offset(cx, cy),
+            style = scratch.foamStroke,
+        )
+        drawCircle(
+            color = Color(0xFF6CE0FF).copy(alpha = (burst * 0.45f).coerceAtMost(0.55f)),
+            radius = radius * 0.68f,
+            center = Offset(cx, cy),
+            style = scratch.medStroke,
+        )
     }
 }
 

@@ -60,6 +60,17 @@ data class ExerciseChartSessionPoint(
     val totalDistanceKm: Double = 0.0,
     val totalDurationSec: Int = 0,
     val paceMinPerKm: Double? = null,
+    val relative1Rm: Double? = null,
+    val dotsScore: Double? = null,
+    val matchedBodyWeightKg: Double? = null,
+)
+
+data class RelativeStrengthSummary(
+    val latestRelative1Rm: Double,
+    val latestDots: Double,
+    val latestBodyWeightKg: Double,
+    val relativeDeltaRatio: Double?,
+    val bodyWeightDeltaKg: Double?,
 )
 
 enum class BreakdownMetric(val label: String) {
@@ -191,6 +202,37 @@ data class PlateBreakdown(
     val remainderKg: Double,
 )
 
+data class BeatLastCue(
+    val lastSummary: String,
+    val nextTarget: String,
+    val alreadyBeatenToday: Boolean,
+)
+
+data class WarmupSetStep(
+    val label: String,
+    val weightKg: Double,
+    val reps: Int,
+)
+
+data class ParsedQuickSet(
+    val weightKg: Double?,
+    val reps: Int,
+)
+
+data class CutBlockIntelligence(
+    val windowLabel: String,
+    val weightDeltaKg: Double?,
+    val weeklyRateKg: Double?,
+    val avgSleepHours: Double?,
+    val avgCaloriesKcal: Int?,
+    val avgProteinGrams: Double?,
+    val retainedLiftsCount: Int,
+    val evaluatedLiftsCount: Int,
+    val avgRelStrengthPctDelta: Double?,
+    val sleepPerformanceNote: String?,
+    val fatigueNote: String?,
+)
+
 object WorkoutAnalytics {
     private val STANDARD_KG_PLATES = listOf(25.0, 20.0, 15.0, 10.0, 5.0, 2.5, 1.25)
 
@@ -198,6 +240,85 @@ object WorkoutAnalytics {
     fun estimate1Rm(weightKg: Double, reps: Int): Double {
         if (weightKg <= 0.0 || reps <= 0) return 0.0
         return if (reps == 1) weightKg else weightKg * (1.0 + reps / 30.0)
+    }
+
+    /**
+     * Bodyweight-normalized IPF Open DOTS score for a single lift or total (`kg`).
+     * Clamps bodyweight into `[40, 210]` kg to keep the 4th-order polynomial strictly bounded.
+     */
+    fun calculateDotsScore(liftedKg: Double, bodyWeightKg: Double): Double {
+        if (!liftedKg.isFinite() || liftedKg <= 0.0 || !bodyWeightKg.isFinite() || bodyWeightKg <= 0.0) return 0.0
+        val bw = bodyWeightKg.coerceIn(40.0, 210.0)
+        val a = -0.0000010930
+        val b = 0.0007391293
+        val c = -0.1918759221
+        val d = 24.0900756
+        val e = -307.75076
+        val denom = (((a * bw + b) * bw + c) * bw + d) * bw + e
+        if (denom <= 1.0) return 0.0
+        return liftedKg * (500.0 / denom)
+    }
+
+    /**
+     * Matches the nearest logged bodyweight (`kg`) for a session date (preferring the latest
+     * weigh-in on or before [date] within [maxGapDays], or the nearest subsequent weigh-in within
+     * [maxGapDays] if none preceded it).
+     */
+    fun matchBodyWeightKg(
+        date: LocalDate,
+        sortedBodyWeights: List<Pair<LocalDate, Double>>,
+        maxGapDays: Long = 21L,
+    ): Double? {
+        if (sortedBodyWeights.isEmpty()) return null
+        var lo = 0
+        var hi = sortedBodyWeights.lastIndex
+        var prevIdx = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (!sortedBodyWeights[mid].first.isAfter(date)) {
+                prevIdx = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        val prev = sortedBodyWeights.getOrNull(prevIdx)
+        if (prev != null) {
+            val gap = java.time.temporal.ChronoUnit.DAYS.between(prev.first, date)
+            if (gap <= maxGapDays) return prev.second
+        }
+        val next = sortedBodyWeights.getOrNull(prevIdx + 1)
+        if (next != null) {
+            val gap = java.time.temporal.ChronoUnit.DAYS.between(date, next.first)
+            if (gap <= maxGapDays) return next.second
+        }
+        return null
+    }
+
+    /** Summarizes relative strength (1RM / BW & DOTS) and cut-phase bodyweight delta across a series. */
+    fun buildRelativeStrengthSummary(
+        points: List<ExerciseChartSessionPoint>,
+    ): RelativeStrengthSummary? {
+        val valid = points.filter { it.relative1Rm != null && it.dotsScore != null && it.matchedBodyWeightKg != null }
+        val latest = valid.lastOrNull() ?: return null
+        val first = valid.firstOrNull()
+        val relDelta = if (valid.size >= 2 && first != null) {
+            latest.relative1Rm!! - first.relative1Rm!!
+        } else {
+            null
+        }
+        val bwDelta = if (valid.size >= 2 && first != null) {
+            latest.matchedBodyWeightKg!! - first.matchedBodyWeightKg!!
+        } else {
+            null
+        }
+        return RelativeStrengthSummary(
+            latestRelative1Rm = latest.relative1Rm!!,
+            latestDots = latest.dotsScore!!,
+            latestBodyWeightKg = latest.matchedBodyWeightKg!!,
+            relativeDeltaRatio = relDelta,
+            bodyWeightDeltaKg = bwDelta,
+        )
     }
 
     /**
@@ -465,48 +586,69 @@ object WorkoutAnalytics {
         }
     }
 
-    /** Compute per-session chart telemetry points (strength and cardio) for one exercise. */
+    /** Compute per-session chart telemetry points (strength, relative strength, and cardio) for one exercise. */
     fun buildExerciseSessionPoints(
         setsForExercise: List<WorkoutSetEntity>,
-    ): List<ExerciseChartSessionPoint> = setsForExercise
-        .groupBy { it.date }
-        .mapNotNull { (dateStr, daySets) ->
-            val date = runCatching { LocalDate.parse(dateStr) }.getOrNull() ?: return@mapNotNull null
-            val topE1rm = daySets.maxOfOrNull { estimate1Rm(it.weightKg ?: 0.0, it.reps ?: 0) } ?: 0.0
-            val maxWeight = daySets.maxOfOrNull { it.weightKg ?: 0.0 } ?: 0.0
-            val volume = daySets.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
-            val maxReps = daySets.maxOfOrNull { it.reps ?: 0 } ?: 0
-            val totalReps = daySets.sumOf { it.reps ?: 0 }
-            val weightedSets = daySets.filter { (it.weightKg ?: 0.0) > 0.0 }
-            val avgWeight = if (weightedSets.isNotEmpty()) {
-                weightedSets.sumOf { it.weightKg ?: 0.0 } / weightedSets.size
-            } else {
-                0.0
+        bodyMetrics: List<BodyMetricEntity> = emptyList(),
+    ): List<ExerciseChartSessionPoint> {
+        val sortedBodyWeights = bodyMetrics
+            .mapNotNull { m ->
+                val w = m.weightKg?.takeIf { it.isFinite() && it > 20.0 } ?: return@mapNotNull null
+                val d = runCatching { LocalDate.parse(m.date) }.getOrNull() ?: return@mapNotNull null
+                d to w
             }
-            val maxSetVol = daySets.maxOfOrNull { (it.weightKg ?: 0.0) * (it.reps ?: 0) } ?: 0.0
-            val totalDistKm = daySets.sumOf { distanceToKm(it.distance, it.distanceUnit) }
-            val totalDurationSec = daySets.sumOf { it.durationSec ?: 0 }
-            val paceMinPerKm = if (totalDistKm >= 0.05 && totalDurationSec > 0) {
-                (totalDurationSec / 60.0) / totalDistKm
-            } else {
-                null
+            .sortedBy { it.first }
+
+        return setsForExercise
+            .groupBy { it.date }
+            .mapNotNull { (dateStr, daySets) ->
+                val date = runCatching { LocalDate.parse(dateStr) }.getOrNull() ?: return@mapNotNull null
+                val topE1rm = daySets.maxOfOrNull { estimate1Rm(it.weightKg ?: 0.0, it.reps ?: 0) } ?: 0.0
+                val maxWeight = daySets.maxOfOrNull { it.weightKg ?: 0.0 } ?: 0.0
+                val volume = daySets.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+                val maxReps = daySets.maxOfOrNull { it.reps ?: 0 } ?: 0
+                val totalReps = daySets.sumOf { it.reps ?: 0 }
+                val weightedSets = daySets.filter { (it.weightKg ?: 0.0) > 0.0 }
+                val avgWeight = if (weightedSets.isNotEmpty()) {
+                    weightedSets.sumOf { it.weightKg ?: 0.0 } / weightedSets.size
+                } else {
+                    0.0
+                }
+                val maxSetVol = daySets.maxOfOrNull { (it.weightKg ?: 0.0) * (it.reps ?: 0) } ?: 0.0
+                val totalDistKm = daySets.sumOf { distanceToKm(it.distance, it.distanceUnit) }
+                val totalDurationSec = daySets.sumOf { it.durationSec ?: 0 }
+                val paceMinPerKm = if (totalDistKm >= 0.05 && totalDurationSec > 0) {
+                    (totalDurationSec / 60.0) / totalDistKm
+                } else {
+                    null
+                }
+                val matchedBw = if (topE1rm > 0.0) matchBodyWeightKg(date, sortedBodyWeights) else null
+                val rel1Rm = if (topE1rm > 0.0 && matchedBw != null && matchedBw > 20.0) topE1rm / matchedBw else null
+                val dots = if (topE1rm > 0.0 && matchedBw != null && matchedBw > 20.0) {
+                    calculateDotsScore(topE1rm, matchedBw)
+                } else {
+                    null
+                }
+                ExerciseChartSessionPoint(
+                    date = date,
+                    topE1rm = topE1rm,
+                    maxWeightKg = maxWeight,
+                    sessionVolumeKg = volume,
+                    maxReps = maxReps,
+                    setCount = daySets.size,
+                    totalReps = totalReps,
+                    avgWeightKg = avgWeight,
+                    maxSetVolumeKg = maxSetVol,
+                    totalDistanceKm = totalDistKm,
+                    totalDurationSec = totalDurationSec,
+                    paceMinPerKm = paceMinPerKm,
+                    relative1Rm = rel1Rm,
+                    dotsScore = dots,
+                    matchedBodyWeightKg = matchedBw,
+                )
             }
-            ExerciseChartSessionPoint(
-                date = date,
-                topE1rm = topE1rm,
-                maxWeightKg = maxWeight,
-                sessionVolumeKg = volume,
-                maxReps = maxReps,
-                setCount = daySets.size,
-                totalReps = totalReps,
-                avgWeightKg = avgWeight,
-                maxSetVolumeKg = maxSetVol,
-                totalDistanceKm = totalDistKm,
-                totalDurationSec = totalDurationSec,
-                paceMinPerKm = paceMinPerKm,
-            )
-        }
-        .sortedBy { it.date }
+            .sortedBy { it.date }
+    }
 
     /** Filter sets to those on or after `today.minusDays(daysBack - 1)` when [daysBack] is non-null. */
     fun filterSetsByTimeframe(
@@ -722,6 +864,18 @@ object WorkoutAnalytics {
         }
     }
 
+    /** Canonical muscle-group bucket used by the anatomical heatmap & Breakdown filter. */
+    fun normalizeMuscleRegion(category: String): String = when (category.trim().lowercase()) {
+        "chest", "pectorals" -> "Chest"
+        "back", "lats", "traps" -> "Back"
+        "shoulders", "delts", "deltoids" -> "Shoulders"
+        "biceps", "forearms", "arms" -> "Biceps"
+        "triceps" -> "Triceps"
+        "legs", "quads", "hamstrings", "glutes", "calves", "lower body" -> "Legs"
+        "abs", "core" -> "Abs"
+        else -> category.trim()
+    }
+
     /** Rank exercises in the selected timeframe (optionally filtered to one muscle group). */
     fun buildTopExercisesBreakdown(
         allSets: List<WorkoutSetWithExercise>,
@@ -730,9 +884,13 @@ object WorkoutAnalytics {
         metric: BreakdownMetric,
         categoryFilter: String? = null,
     ): List<TopExerciseBreakdownRow> {
+        val normalizedFilter = categoryFilter?.let(::normalizeMuscleRegion)
         val scoped = filterSetsByTimeframe(allSets, today, daysBack).let { list ->
-            if (categoryFilter == null) list
-            else list.filter { it.exercise.category.equals(categoryFilter, ignoreCase = true) }
+            if (normalizedFilter == null) list
+            else list.filter {
+                it.exercise.category.equals(categoryFilter, ignoreCase = true) ||
+                    normalizeMuscleRegion(it.exercise.category).equals(normalizedFilter, ignoreCase = true)
+            }
         }
         if (scoped.isEmpty()) return emptyList()
 
@@ -1189,6 +1347,350 @@ object WorkoutAnalytics {
             platesPerSide = plates,
             remainderKg = remainderTotal,
         )
+    }
+
+    /**
+     * Build a calm "beat last session" progression cue comparing [currentDate]'s sets only against
+     * the immediately preceding logged session for [exercise] (never nagging about stale all-time PRs).
+     *
+     * Automatically detects **top-set + back-off** structures (when last session's first set was
+     * ≥7% heavier than subsequent sets) and whispers the matching slot target for [nextSetIndex].
+     */
+    fun buildBeatLastCue(
+        exercise: ExerciseEntity,
+        allSetsForExercise: List<WorkoutSetEntity>,
+        currentDate: String,
+        targetRepsMax: Int? = null,
+        nextSetIndex: Int? = null,
+    ): BeatLastCue? {
+        if (exercise.type == ExerciseType.DISTANCE_TIME || exercise.type == ExerciseType.TIME) return null
+        val priorSets = allSetsForExercise
+            .filter { it.date < currentDate && (it.reps ?: 0) > 0 }
+            .sortedWith(compareBy({ it.date }, { it.setOrder }, { it.timestamp }, { it.id }))
+        if (priorSets.isEmpty()) return null
+        val lastDate = priorSets.last().date
+        val lastSession = priorSets.filter { it.date == lastDate }
+        val todaySets = allSetsForExercise
+            .filter { it.date == currentDate && (it.reps ?: 0) > 0 }
+            .sortedWith(compareBy({ it.setOrder }, { it.timestamp }, { it.id }))
+
+        return when (exercise.type) {
+            ExerciseType.BODYWEIGHT_REPS -> {
+                val bestLast = lastSession.maxWithOrNull(
+                    compareBy<WorkoutSetEntity>({ it.weightKg ?: 0.0 }, { it.reps ?: 0 }),
+                ) ?: return null
+                val lw = bestLast.weightKg ?: 0.0
+                val lr = bestLast.reps ?: return null
+                val beaten = todaySets.any { s ->
+                    val w = s.weightKg ?: 0.0
+                    val r = s.reps ?: 0
+                    (w > lw + 0.01 && r >= lr) || (kotlin.math.abs(w - lw) <= 0.01 && r > lr) ||
+                        (lw > 0.0 && w > 0.0 && estimate1Rm(w, r) > estimate1Rm(lw, lr) + 0.05)
+                }
+                val summary = if (lw > 0.0) "Last BW + ${formatNum(lw)} kg × $lr" else "Last BW × $lr"
+                BeatLastCue(
+                    lastSummary = summary,
+                    nextTarget = if (beaten) "Beat last ✓" else "Next: ×${lr + 1}",
+                    alreadyBeatenToday = beaten,
+                )
+            }
+            ExerciseType.WEIGHT_REPS -> {
+                val firstW = lastSession.firstOrNull()?.weightKg ?: 0.0
+                val secondW = lastSession.getOrNull(1)?.weightKg ?: firstW
+                val isTopPlusBackoff = lastSession.size >= 2 &&
+                    firstW > 0.0 &&
+                    secondW > 0.0 &&
+                    (firstW - secondW) / firstW >= 0.07
+
+                if (isTopPlusBackoff && nextSetIndex != null) {
+                    val slotIdx = nextSetIndex.coerceIn(0, lastSession.lastIndex)
+                    val targetSlot = lastSession[slotIdx]
+                    val lw = targetSlot.weightKg ?: 0.0
+                    val lr = targetSlot.reps ?: return null
+                    val slotE1rm = estimate1Rm(lw, lr)
+                    val todaySlot = todaySets.getOrNull(slotIdx)
+                    val beaten = if (todaySlot != null) {
+                        val w = todaySlot.weightKg ?: 0.0
+                        val r = todaySlot.reps ?: 0
+                        estimate1Rm(w, r) > slotE1rm + 0.05 ||
+                            (kotlin.math.abs(w - lw) <= 0.01 && r > lr) ||
+                            (w > lw + 0.01 && r >= lr)
+                    } else {
+                        false
+                    }
+                    val slotPrefix = if (slotIdx == 0) "Top set" else "Back-off ${slotIdx + 1}"
+                    val summary = "$slotPrefix last ${formatNum(lw)} kg × $lr"
+                    val nextTarget = when {
+                        beaten -> "Beat slot ✓"
+                        (targetRepsMax != null && lr >= targetRepsMax) || lr >= 12 -> {
+                            val bump = if (lw >= 25.0) 2.5 else 1.25
+                            "Next: ${formatNum(lw + bump)} kg"
+                        }
+                        else -> "Next: ×${lr + 1}"
+                    }
+                    return BeatLastCue(
+                        lastSummary = summary,
+                        nextTarget = nextTarget,
+                        alreadyBeatenToday = beaten,
+                    )
+                }
+
+                val bestLast = lastSession.maxByOrNull { estimate1Rm(it.weightKg ?: 0.0, it.reps ?: 0) }
+                    ?: return null
+                val lw = bestLast.weightKg ?: 0.0
+                val lr = bestLast.reps ?: return null
+                val lastE1rm = estimate1Rm(lw, lr)
+                val beaten = todaySets.any { s ->
+                    val w = s.weightKg ?: 0.0
+                    val r = s.reps ?: 0
+                    if (lw > 0.0) {
+                        estimate1Rm(w, r) > lastE1rm + 0.05 ||
+                            (kotlin.math.abs(w - lw) <= 0.01 && r > lr) ||
+                            (w > lw + 0.01 && r >= lr)
+                    } else {
+                        r > lr
+                    }
+                }
+                val summary = if (lw > 0.0) "Last ${formatNum(lw)} kg × $lr" else "Last BW × $lr"
+                val nextTarget = when {
+                    beaten -> "Beat last ✓"
+                    lw <= 0.0 -> "Next: ×${lr + 1}"
+                    (targetRepsMax != null && lr >= targetRepsMax) || lr >= 12 -> {
+                        val bump = if (lw >= 25.0) 2.5 else 1.25
+                        "Next: ${formatNum(lw + bump)} kg"
+                    }
+                    else -> "Next: ×${lr + 1}"
+                }
+                BeatLastCue(
+                    lastSummary = summary,
+                    nextTarget = nextTarget,
+                    alreadyBeatenToday = beaten,
+                )
+            }
+            ExerciseType.DISTANCE_TIME, ExerciseType.TIME -> null
+        }
+    }
+
+    /**
+     * Quiet cross-signal cut intelligence correlating bodyweight trend, sleep, optional Sheet
+     * calories/protein, and compound Relative 1RM (`e1RM / BW`) retention across the active block.
+     */
+    fun buildCutBlockIntelligence(
+        allSets: List<WorkoutSetWithExercise>,
+        bodyMetrics: List<BodyMetricEntity>,
+        today: LocalDate,
+        daysBack: Long?,
+        windowLabel: String = if (daysBack == null) "All Time" else "${daysBack}D Block",
+    ): CutBlockIntelligence? {
+        val cutoff = daysBack?.let { today.minusDays(it - 1) }
+        val scopedSets = filterSetsByTimeframe(allSets, today, daysBack)
+        val scopedBody = bodyMetrics
+            .mapNotNull { m -> runCatching { LocalDate.parse(m.date) }.getOrNull()?.let { it to m } }
+            .filter { (d, _) -> !d.isAfter(today) && (cutoff == null || !d.isBefore(cutoff)) }
+            .sortedBy { it.first }
+
+        if (scopedSets.isEmpty() && scopedBody.size < 2) return null
+
+        val allWeights = bodyMetrics
+            .mapNotNull { m ->
+                val w = m.weightKg?.takeIf { it.isFinite() && it > 20.0 } ?: return@mapNotNull null
+                val d = runCatching { LocalDate.parse(m.date) }.getOrNull() ?: return@mapNotNull null
+                d to w
+            }
+            .sortedBy { it.first }
+
+        val scopedWeights = scopedBody.mapNotNull { (d, m) -> m.weightKg?.takeIf { it > 20.0 }?.let { d to it } }
+        val weightDeltaKg: Double?
+        val weeklyRateKg: Double?
+        if (scopedWeights.size >= 2) {
+            val firstD = scopedWeights.first().first
+            val lastD = scopedWeights.last().first
+            val spanDays = java.time.temporal.ChronoUnit.DAYS.between(firstD, lastD)
+            if (spanDays >= 4L) {
+                val bucket = minOf(3, scopedWeights.size / 2).coerceAtLeast(1)
+                val startAvg = scopedWeights.take(bucket).map { it.second }.average()
+                val endAvg = scopedWeights.takeLast(bucket).map { it.second }.average()
+                weightDeltaKg = endAvg - startAvg
+                weeklyRateKg = weightDeltaKg / (spanDays / 7.0)
+            } else {
+                weightDeltaKg = null
+                weeklyRateKg = null
+            }
+        } else {
+            weightDeltaKg = null
+            weeklyRateKg = null
+        }
+
+        val sleepVals = scopedBody.mapNotNull { it.second.sleepHours?.takeIf { h -> h in 1.0..18.0 } }
+        val avgSleep = sleepVals.takeIf { it.isNotEmpty() }?.average()
+        val kcalVals = scopedBody.mapNotNull { it.second.caloriesKcal?.takeIf { k -> k in 500..10000 } }
+        val avgKcal = kcalVals.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+        val proteinVals = scopedBody.mapNotNull { it.second.proteinGrams?.takeIf { p -> p in 10.0..450.0 } }
+        val avgProtein = proteinVals.takeIf { it.isNotEmpty() }?.average()
+
+        // Evaluate relative-strength retention across top weighted exercises with >=2 sessions in block
+        val byExercise = scopedSets
+            .filter { it.exercise.type == ExerciseType.WEIGHT_REPS && (it.set.weightKg ?: 0.0) > 0.0 && (it.set.reps ?: 0) > 0 }
+            .groupBy { it.exercise.id }
+
+        val relDeltasPct = mutableListOf<Double>()
+        var retainedCount = 0
+        var decliningCount = 0
+        val topExercises = byExercise.values
+            .sortedByDescending { it.size }
+            .take(8)
+
+        for (exSets in topExercises) {
+            val sessionBests = exSets
+                .groupBy { it.set.date }
+                .mapNotNull { (dStr, dayList) ->
+                    val d = runCatching { LocalDate.parse(dStr) }.getOrNull() ?: return@mapNotNull null
+                    val bestE1rm = dayList.maxOfOrNull { estimate1Rm(it.set.weightKg ?: 0.0, it.set.reps ?: 0) }
+                        ?.takeIf { it > 0.0 } ?: return@mapNotNull null
+                    val bw = matchBodyWeightKg(d, allWeights)
+                    val score = if (bw != null && bw > 20.0) bestE1rm / bw else bestE1rm
+                    d to score
+                }
+                .sortedBy { it.first }
+            if (sessionBests.size < 2) continue
+            val firstScore = sessionBests.first().second
+            val lastScore = sessionBests.last().second
+            if (firstScore <= 0.0) continue
+            val pct = ((lastScore - firstScore) / firstScore) * 100.0
+            relDeltasPct.add(pct)
+            if (pct >= -2.0) retainedCount++
+            if (pct <= -3.5) decliningCount++
+        }
+
+        // Sleep x Performance correlation (strict >=3 sessions per bucket to avoid noise!)
+        val sleepByDate = bodyMetrics
+            .mapNotNull { m -> m.sleepHours?.takeIf { it in 1.0..18.0 }?.let { m.date to it } }
+            .toMap()
+        val restedRatios = mutableListOf<Double>()
+        val shortSleepRatios = mutableListOf<Double>()
+        for (exSets in topExercises) {
+            val sessionMap = exSets.groupBy { it.set.date }.mapValues { (_, list) ->
+                list.maxOfOrNull { estimate1Rm(it.set.weightKg ?: 0.0, it.set.reps ?: 0) } ?: 0.0
+            }
+            val baseline = sessionMap.values.filter { it > 0.0 }.takeIf { it.size >= 3 }?.average() ?: continue
+            sessionMap.forEach { (dateStr, best) ->
+                if (best <= 0.0) return@forEach
+                val sl = sleepByDate[dateStr] ?: return@forEach
+                val ratio = (best / baseline - 1.0) * 100.0
+                if (sl >= 7.0) restedRatios.add(ratio) else if (sl < 6.0) shortSleepRatios.add(ratio)
+            }
+        }
+        val sleepPerfNote = if (restedRatios.size >= 3 && shortSleepRatios.size >= 3) {
+            val diffPct = restedRatios.average() - shortSleepRatios.average()
+            if (diffPct >= 1.5) {
+                String.format(Locale.US, "Lifts averaged +%.1f%% e1RM on ≥7h sleep vs <6h nights", diffPct)
+            } else if (diffPct <= -1.5) {
+                "Performance held steady even on <6h sleep nights"
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+
+        val fatigueNote = if (decliningCount >= 2 && ((avgSleep != null && avgSleep < 6.5) || (weeklyRateKg != null && weeklyRateKg < -0.9))) {
+            "Fatigue watch: $decliningCount lifts dipped >3.5% alongside tight recovery — consider a light session."
+        } else {
+            null
+        }
+
+        if (weightDeltaKg == null && avgSleep == null && relDeltasPct.isEmpty() && avgKcal == null) {
+            return null
+        }
+
+        return CutBlockIntelligence(
+            windowLabel = windowLabel,
+            weightDeltaKg = weightDeltaKg,
+            weeklyRateKg = weeklyRateKg,
+            avgSleepHours = avgSleep,
+            avgCaloriesKcal = avgKcal,
+            avgProteinGrams = avgProtein,
+            retainedLiftsCount = retainedCount,
+            evaluatedLiftsCount = relDeltasPct.size,
+            avgRelStrengthPctDelta = relDeltasPct.takeIf { it.isNotEmpty() }?.average(),
+            sleepPerformanceNote = sleepPerfNote,
+            fatigueNote = fatigueNote,
+        )
+    }
+
+    /**
+     * Chalky-hands quick-string parser supporting voice dictation or compact shorthand such as
+     * `"82.5x8"`, `"82.5 x 8"`, `"82.5 for 8"`, `"82.5 kg 8"`, `"same"`, or `"repeat"`.
+     */
+    fun parseQuickSetInput(
+        raw: String,
+        lastWeightKg: Double? = null,
+        lastReps: Int? = null,
+    ): ParsedQuickSet? {
+        val cleaned = raw.trim().lowercase(Locale.ROOT)
+        if (cleaned.isEmpty()) return null
+        if (cleaned == "same" || cleaned == "repeat" || cleaned == "again") {
+            val r = lastReps?.takeIf { it > 0 } ?: return null
+            return ParsedQuickSet(weightKg = lastWeightKg?.takeIf { it > 0.0 }, reps = r)
+        }
+        val bwMatch = Regex("""^(?:bw|bodyweight)\s*(?:[x×*]|\bfor\b|\s)\s*(\d{1,3})$""").matchEntire(cleaned)
+        if (bwMatch != null) {
+            val r = bwMatch.groupValues[1].toIntOrNull()?.takeIf { it in 1..200 } ?: return null
+            return ParsedQuickSet(weightKg = null, reps = r)
+        }
+        val pairMatch = Regex(
+            """^(\d+(?:\.\d+)?)\s*(?:kg|kgs|kilos?)?\s*(?:[x×*]|\bfor\b|\bby\b|\s+)\s*(\d{1,3})\s*(?:reps?)?$""",
+        ).matchEntire(cleaned)
+        if (pairMatch != null) {
+            val w = pairMatch.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..1000.0 } ?: return null
+            val r = pairMatch.groupValues[2].toIntOrNull()?.takeIf { it in 1..200 } ?: return null
+            return ParsedQuickSet(weightKg = w.takeIf { it > 0.0 }, reps = r)
+        }
+        return null
+    }
+
+    /**
+     * Build a concise progressive barbell warmup ladder (`Bar -> ~50%x5 -> ~70%x3 -> ~85%x2 -> Work`)
+     * snapped to loadable pairs of the smallest enabled plate so every step loads cleanly.
+     */
+    fun buildWarmupLadder(
+        workingWeightKg: Double,
+        barWeightKg: Double = 20.0,
+        availablePlatesKg: List<Double> = STANDARD_KG_PLATES,
+    ): List<WarmupSetStep> {
+        val safeBar = if (barWeightKg.isFinite() && barWeightKg in 0.0..60.0) barWeightKg else 20.0
+        if (!workingWeightKg.isFinite() || workingWeightKg < safeBar + 10.0) return emptyList()
+        val smallestPlate = availablePlatesKg.filter { it.isFinite() && it >= 0.25 }.minOrNull() ?: 1.25
+        val pairStep = (smallestPlate * 2.0).coerceAtLeast(1.0)
+
+        fun snapLoadable(raw: Double): Double {
+            if (raw <= safeBar) return safeBar
+            val aboveBar = raw - safeBar
+            val pairs = (aboveBar / pairStep).roundToInt().coerceAtLeast(0)
+            return safeBar + pairs * pairStep
+        }
+
+        val steps = mutableListOf<WarmupSetStep>()
+        val seenWeights = mutableSetOf<Int>()
+        fun addStep(label: String, weight: Double, reps: Int) {
+            val bucket = (weight * 100.0).roundToInt()
+            if (seenWeights.add(bucket)) {
+                steps.add(WarmupSetStep(label = label, weightKg = weight, reps = reps))
+            }
+        }
+
+        if (safeBar > 0.0) {
+            addStep("Bar", safeBar, 10)
+        }
+        val rampFracs = listOf(0.50 to 5, 0.70 to 3, 0.85 to 2)
+        for ((frac, reps) in rampFracs) {
+            val candidate = snapLoadable(workingWeightKg * frac)
+            if (candidate > safeBar + 0.01 && candidate < workingWeightKg - pairStep * 0.49) {
+                addStep("${formatNum(candidate)}×$reps", candidate, reps)
+            }
+        }
+        addStep("Work ${formatNum(workingWeightKg)}", workingWeightKg, 0)
+        return steps
     }
 
     private fun formatNum(value: Double): String {

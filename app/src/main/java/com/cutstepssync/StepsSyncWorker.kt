@@ -10,6 +10,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.cutstepssync.data.WorkoutRepository
+import com.cutstepssync.widget.RepsCutStatusWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -21,11 +22,17 @@ class StepsSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val repo = WorkoutRepository(applicationContext)
         // Best-effort auto sleep capture (respects MANUAL overrides and Usage Access status).
         runCatching {
-            WorkoutRepository(applicationContext).captureAutoSleepForDate(LocalDate.now())
+            repo.captureAutoSleepForDate(LocalDate.now())
+        }
+        // Opt-in bidirectional Sheet weight/macro pull (never clobbers local workouts or sleep).
+        if (SyncPreferences(applicationContext).load().sheetWeightPullEnabled) {
+            runCatching { repo.pullBodyMetricsFromSheet(daysBack = 30) }
         }
         val outcome = StepsSyncCoordinator.create(applicationContext).sync(isBackground = true)
+        RepsCutStatusWidgetProvider.requestUpdate(applicationContext)
         when {
             outcome.succeeded -> Result.success()
             outcome.retryable -> Result.retry()

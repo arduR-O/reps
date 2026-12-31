@@ -1,9 +1,11 @@
 package com.cutstepssync
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -17,12 +19,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -42,15 +50,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -63,6 +82,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -96,16 +116,28 @@ import com.cutstepssync.ui.screens.StatsOverviewScreen
 import com.cutstepssync.ui.screens.SyncHubScreen
 import com.cutstepssync.ui.screens.ThemeStudioScreen
 import com.cutstepssync.ui.theme.AmbientThemeBackdrop
+import com.cutstepssync.ui.theme.AmbientThemeStyle
+import com.cutstepssync.ui.theme.AmbientWorldEventState
+import com.cutstepssync.ui.theme.BottomEdgeCompanionStage
+import com.cutstepssync.ui.theme.CompanionCosmeticId
+import com.cutstepssync.ui.theme.CompanionDirectorState
+import com.cutstepssync.ui.theme.CompanionEventKind
 import com.cutstepssync.ui.theme.GymCompanionId
 import com.cutstepssync.ui.theme.LocalAmbientBackdropActive
+import com.cutstepssync.ui.theme.LocalCompanionDirector
 import com.cutstepssync.ui.theme.LocalRepsPalette
 import com.cutstepssync.ui.theme.LocalThemeMotionLevel
+import com.cutstepssync.ui.theme.LocalWorldEventState
 import com.cutstepssync.ui.theme.RepsColors
+import com.cutstepssync.ui.theme.RepsHaptics
 import com.cutstepssync.ui.theme.RepsIcons
 import com.cutstepssync.ui.theme.RepsPaletteId
+import com.cutstepssync.ui.theme.RepsPalettes
 import com.cutstepssync.ui.theme.RepsTheme
 import com.cutstepssync.ui.theme.ThemeMotionLevel
+import com.cutstepssync.ui.theme.evaluateCompanionMilestones
 import com.cutstepssync.ui.theme.rememberSystemReduceMotion
+import com.cutstepssync.notifications.WorkoutLiveNotification
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -186,6 +218,16 @@ private fun RepsAppContainer(
         vm.refreshHealthAndSyncStatus()
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            vm.setLiveWorkoutNotificationEnabled(true)
+        } else {
+            vm.showBannerMessage("Enable notification permission to use Lockscreen Live Card.")
+        }
+    }
+
     val importSqliteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importFitNotesSqliteFromUri(uri)
     }
@@ -253,18 +295,122 @@ private fun RepsAppContainer(
     }
 
     val activePaletteId = RepsPaletteId.fromId(uiState.persistedSyncState?.themePaletteId)
-    val activePalette = com.cutstepssync.ui.theme.RepsPalettes.forId(activePaletteId)
+    val activePalette = remember(activePaletteId) {
+        RepsPalettes.forId(activePaletteId)
+    }
     val activeMotionLevel = ThemeMotionLevel.fromId(uiState.persistedSyncState?.themeMotionLevel)
     val activeCompanionId = GymCompanionId.fromId(uiState.persistedSyncState?.gymCompanionId)
+    val activeCosmeticId = CompanionCosmeticId.fromId(uiState.persistedSyncState?.companionCosmeticId)
+    val gyroParallaxEnabled = uiState.persistedSyncState?.gyroParallaxEnabled == true
+    val circadianSkyEnabled = uiState.persistedSyncState?.circadianSkyEnabled == true
+    val liveWeatherCity = uiState.persistedSyncState?.liveWeatherCity.orEmpty()
+    val cachedWeatherAtmosphere = com.cutstepssync.ui.theme.WeatherAtmosphere.fromCode(
+        uiState.persistedSyncState?.cachedWeatherCode ?: 0,
+    )
     val reduceMotion = rememberSystemReduceMotion()
+    val worldEventState = remember { AmbientWorldEventState() }
+    val companionDirectorState = remember { CompanionDirectorState() }
+    var circadianState by remember {
+        mutableStateOf(
+            if (circadianSkyEnabled) com.cutstepssync.ui.theme.CircadianClock.compute()
+            else com.cutstepssync.ui.theme.CircadianState(
+                phase = com.cutstepssync.ui.theme.CircadianPhase.DAY,
+                warmthFactor = 0f,
+                nightDepth = 0f,
+                isLateNight = com.cutstepssync.ui.theme.CircadianClock.compute().isLateNight,
+            ),
+        )
+    }
+
+    // Update real-time circadian solar lighting only while RESUMED (zero background timer wakeups)
+    LaunchedEffect(circadianSkyEnabled, uiState.today, lifecycleOwner) {
+        if (circadianSkyEnabled) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    val st = com.cutstepssync.ui.theme.CircadianClock.compute()
+                    circadianState = st
+                    worldEventState.circadianWarmth = st.warmthFactor
+                    worldEventState.circadianNight = st.nightDepth
+                    kotlinx.coroutines.delay(5 * 60 * 1000L)
+                }
+            }
+        } else {
+            val clockNow = com.cutstepssync.ui.theme.CircadianClock.compute()
+            circadianState = com.cutstepssync.ui.theme.CircadianState(
+                phase = com.cutstepssync.ui.theme.CircadianPhase.DAY,
+                warmthFactor = 0f,
+                nightDepth = 0f,
+                isLateNight = clockNow.isLateNight,
+            )
+            worldEventState.circadianWarmth = 0f
+            worldEventState.circadianNight = 0f
+        }
+    }
+
+    LaunchedEffect(liveWeatherCity, cachedWeatherAtmosphere) {
+        worldEventState.weatherAtmosphere = if (liveWeatherCity.isNotBlank()) {
+            cachedWeatherAtmosphere
+        } else {
+            com.cutstepssync.ui.theme.WeatherAtmosphere.CLEAR
+        }
+    }
+
+    // Feed Living Sanctuary evolution & companion daily progress from real local Room history (zero guilt!)
+    LaunchedEffect(allSets, bodyMetrics, uiState.today) {
+        val todayStr = uiState.today.toString()
+        val cutoff14d = uiState.today.minusDays(13).toString()
+        val cutoff30d = uiState.today.minusDays(29).toString()
+        val recentDays14 = allSets.asSequence()
+            .filter { it.set.date >= cutoff14d && it.set.date <= todayStr }
+            .map { it.set.date }
+            .distinct()
+            .count()
+        val recentPrs30 = allSets.count { s ->
+            s.set.date >= cutoff30d && (s.set.isE1rmPr || s.set.isWeightPr || s.set.isRepPr)
+        }
+        val todaySets = indexedSets?.byDate?.get(todayStr) ?: allSets.filter { it.set.date == todayStr }
+        worldEventState.recentWorkoutDays14d = recentDays14
+        worldEventState.recentPrCount30d = recentPrs30
+        companionDirectorState.todaySetsCount = todaySets.size
+        companionDirectorState.hasPrToday = todaySets.any { it.set.isE1rmPr || it.set.isWeightPr || it.set.isRepPr }
+        companionDirectorState.hasWeighInToday = bodyMetrics.any { it.date == todayStr && it.weightKg != null }
+    }
+
+    // Emit live companion reactions to Sync & Import lifecycle transitions across ALL screens!
+    var wasSyncing by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val isSyncingNow = uiState.isSyncingSteps || uiState.isSyncingWorkouts
+    LaunchedEffect(isSyncingNow) {
+        if (isSyncingNow && !wasSyncing) {
+            companionDirectorState.emit(CompanionEventKind.SYNC_STARTED, worldEvents = worldEventState)
+        } else if (!isSyncingNow && wasSyncing) {
+            val s = uiState.persistedSyncState
+            val failed = s?.lastSyncSucceeded == false || s?.lastWorkoutsSyncSucceeded == false
+            companionDirectorState.emit(
+                if (failed) CompanionEventKind.SYNC_FAILED else CompanionEventKind.SYNC_SUCCEEDED,
+                worldEvents = worldEventState,
+            )
+        }
+        wasSyncing = isSyncingNow
+    }
+
+    var wasImporting by remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(uiState.isImportingBackup) {
+        if (uiState.isImportingBackup && !wasImporting) {
+            companionDirectorState.emit(CompanionEventKind.IMPORT_STARTED, worldEvents = worldEventState)
+        } else if (!uiState.isImportingBackup && wasImporting) {
+            companionDirectorState.emit(CompanionEventKind.IMPORT_SUCCEEDED, worldEvents = worldEventState)
+        }
+        wasImporting = uiState.isImportingBackup
+    }
+
     val view = LocalView.current
-    LaunchedEffect(activePaletteId) {
+    LaunchedEffect(activePalette) {
         val window = (context as? ComponentActivity)?.window
         if (window != null) {
             window.setBackgroundDrawable(ColorDrawable(activePalette.canvas.toArgb()))
             val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = activePaletteId.isLight
-            controller.isAppearanceLightNavigationBars = activePaletteId.isLight
+            controller.isAppearanceLightStatusBars = activePalette.isLight
+            controller.isAppearanceLightNavigationBars = activePalette.isLight
         }
     }
     RepsTheme(
@@ -272,7 +418,12 @@ private fun RepsAppContainer(
         motionLevel = activeMotionLevel,
         companionId = activeCompanionId,
         reduceMotion = reduceMotion,
+        gyroParallaxEnabled = gyroParallaxEnabled,
+        companionCosmeticId = activeCosmeticId,
+        worldEventState = worldEventState,
+        companionDirectorState = companionDirectorState,
     ) {
+        CompositionLocalProvider(com.cutstepssync.ui.theme.LocalCircadianState provides circadianState) {
         RepsNavShell(
         navController = navController,
         showRationaleBanner = showRationaleBanner,
@@ -348,7 +499,10 @@ private fun RepsAppContainer(
         onSetExerciseArchived = vm::setExerciseArchived,
         onDeleteUnusedExercise = vm::deleteUnusedExercise,
         onUpdateExerciseNotes = vm::updateExerciseNotes,
-        onApplyTemplate = vm::applyTemplateToDate,
+        onApplyTemplate = { d, tpl, mode ->
+            vm.applyTemplateToDate(d, tpl, mode)
+            companionDirectorState.emit(CompanionEventKind.TEMPLATE_LOADED, worldEvents = worldEventState)
+        },
         onSaveTemplate = vm::saveTemplate,
         onSaveDateAsTemplate = vm::saveDateAsTemplate,
         onDuplicateTemplate = vm::duplicateTemplate,
@@ -358,6 +512,7 @@ private fun RepsAppContainer(
         onUpdateSet = vm::updateSet,
         onDeleteSetWithUndo = { deleted ->
             vm.deleteSet(deleted)
+            companionDirectorState.emit(CompanionEventKind.ITEM_DELETED, worldEvents = worldEventState)
             scope.launch {
                 val res = snackbarHostState.showSnackbar(
                     message = "Set deleted",
@@ -369,13 +524,26 @@ private fun RepsAppContainer(
                 }
             }
         },
-        onFinishWorkout = vm::finishWorkoutAndSync,
+        onFinishWorkout = { d, hc ->
+            vm.finishWorkoutAndSync(d, hc)
+            companionDirectorState.emit(CompanionEventKind.WORKOUT_FINISHED, worldEvents = worldEventState)
+        },
         onShowMessage = vm::showBannerMessage,
-        onSaveBodyMetric = { metric, sleepEdited -> vm.saveBodyMetric(metric, sleepEdited) },
+        onSaveBodyMetric = { metric, sleepEdited ->
+            vm.saveBodyMetric(metric, sleepEdited)
+            companionDirectorState.emit(
+                if (sleepEdited) CompanionEventKind.SLEEP_LOGGED else CompanionEventKind.WEIGHT_LOGGED,
+                worldEvents = worldEventState,
+            )
+        },
         onUpdateBodyCheckIn = { date, weight, waist, weightTimeMin ->
             val previous = bodyMetrics.firstOrNull { it.date == date }
             val clearing = weight == null && waist == null && previous != null
             vm.updateBodyCheckIn(date, weight, waist, weightTimeMin)
+            companionDirectorState.emit(
+                if (clearing) CompanionEventKind.ITEM_DELETED else CompanionEventKind.WEIGHT_LOGGED,
+                worldEvents = worldEventState,
+            )
             if (clearing) {
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
@@ -389,7 +557,10 @@ private fun RepsAppContainer(
                 }
             }
         },
-        onSaveManualSleep = vm::saveManualSleep,
+        onSaveManualSleep = { date, hrs, start, end ->
+            vm.saveManualSleep(date, hrs, start, end)
+            companionDirectorState.emit(CompanionEventKind.SLEEP_LOGGED, worldEvents = worldEventState)
+        },
         onClearSleep = { date, reRunAuto ->
             val previous = bodyMetrics.firstOrNull { it.date == date }
             vm.clearSleepForDate(date, reRunAuto)
@@ -410,10 +581,26 @@ private fun RepsAppContainer(
         onSetSleepTargetHours = vm::setSleepTargetHours,
         onSetBarbellWeightKg = vm::setBarbellWeightKg,
         onSetAvailablePlatesKg = vm::setAvailablePlatesKg,
-        onSetThemePaletteId = vm::setThemePaletteId,
+        onSetThemePaletteId = { id ->
+            vm.setThemePaletteId(id)
+            companionDirectorState.emit(CompanionEventKind.THEME_CHANGED, worldEvents = worldEventState)
+        },
         onSetThemeMotionLevel = vm::setThemeMotionLevel,
         onSetGymCompanionId = vm::setGymCompanionId,
+        onSetCompanionCosmeticId = vm::setCompanionCosmeticId,
+        onSetGyroParallaxEnabled = vm::setGyroParallaxEnabled,
         onSetGuidedSessionsEnabled = vm::setGuidedSessionsEnabled,
+        onSetLiveWorkoutNotificationEnabled = { enabled ->
+            if (!enabled) {
+                vm.setLiveWorkoutNotificationEnabled(false)
+            } else if (WorkoutLiveNotification.hasPostPermission(context)) {
+                vm.setLiveWorkoutNotificationEnabled(true)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                vm.setLiveWorkoutNotificationEnabled(true)
+            }
+        },
         onResetAppearance = {
             val prev = uiState.persistedSyncState
             vm.setAppearance()
@@ -429,6 +616,10 @@ private fun RepsAppContainer(
                             paletteId = prev.themePaletteId,
                             motionLevel = prev.themeMotionLevel,
                             companionId = prev.gymCompanionId,
+                            companionCosmeticId = prev.companionCosmeticId,
+                            gyroParallaxEnabled = prev.gyroParallaxEnabled,
+                            circadianSkyEnabled = prev.circadianSkyEnabled,
+                            liveWeatherCity = prev.liveWeatherCity,
                         )
                     }
                 }
@@ -450,6 +641,11 @@ private fun RepsAppContainer(
                             motionLevel = prev.themeMotionLevel,
                             companionId = prev.gymCompanionId,
                             guidedSessions = prev.guidedSessionsEnabled,
+                            companionCosmeticId = prev.companionCosmeticId,
+                            gyroParallaxEnabled = prev.gyroParallaxEnabled,
+                            liveWorkoutNotificationEnabled = prev.liveWorkoutNotificationEnabled,
+                            circadianSkyEnabled = prev.circadianSkyEnabled,
+                            liveWeatherCity = prev.liveWeatherCity,
                         )
                     }
                 }
@@ -457,6 +653,10 @@ private fun RepsAppContainer(
         },
         onRecalculateAutoSleep = vm::recalculateAutoSleep,
         onSetWebhookConfig = vm::setWebhookConfig,
+        onSetSheetWeightPullEnabled = vm::setSheetWeightPullEnabled,
+        onPullSheetBodyNow = vm::pullSheetBodyMetricsNow,
+        onSetCircadianSkyEnabled = vm::setCircadianSkyEnabled,
+        onSaveWeatherCity = vm::setLiveWeatherCity,
         onEnableUsageAccess = {
             runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
                 .onFailure {
@@ -510,6 +710,7 @@ private fun RepsAppContainer(
             }
         },
     )
+        }
     }
 }
 
@@ -518,6 +719,7 @@ private fun RepsAppContainer(
  * Tab navigation preserves chronological back-stack history so system Back walks previous screens
  * and exits only when already at the root Log destination.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RepsNavShell(
     navController: NavHostController,
@@ -582,11 +784,18 @@ fun RepsNavShell(
     onSetThemePaletteId: (String) -> Unit = {},
     onSetThemeMotionLevel: (String) -> Unit = {},
     onSetGymCompanionId: (String) -> Unit = {},
+    onSetCompanionCosmeticId: (String) -> Unit = {},
+    onSetGyroParallaxEnabled: (Boolean) -> Unit = {},
+    onSetCircadianSkyEnabled: (Boolean) -> Unit = {},
+    onSaveWeatherCity: (String) -> Unit = {},
     onSetGuidedSessionsEnabled: (Boolean) -> Unit = {},
+    onSetLiveWorkoutNotificationEnabled: (Boolean) -> Unit = {},
     onResetAppearance: (() -> Unit)? = null,
     onResetClassicExperience: (() -> Unit)? = null,
     onRecalculateAutoSleep: (() -> Unit)? = null,
     onSetWebhookConfig: (String?, String?) -> Unit = { _, _ -> },
+    onSetSheetWeightPullEnabled: (Boolean) -> Unit = {},
+    onPullSheetBodyNow: (() -> Unit)? = null,
     onEnableUsageAccess: () -> Unit,
     onDismissCsvImportSummary: () -> Unit,
     onDismissSqliteImportSummary: () -> Unit,
@@ -656,16 +865,59 @@ fun RepsNavShell(
 
     val activePalette = LocalRepsPalette.current
     val activeMotionLevel = LocalThemeMotionLevel.current
-    val pauseRootBackdrop = currentRoute == RepsRoutes.THEMES || currentRoute == RepsRoutes.SETTINGS
+    val pauseRootBackdrop = currentRoute == RepsRoutes.THEMES ||
+        currentRoute == RepsRoutes.SETTINGS ||
+        currentRoute == RepsRoutes.BACKUP
+    val hideCompanionStage = currentRoute == RepsRoutes.THEMES || currentRoute == RepsRoutes.SETTINGS
+    val effectiveBackdropStyle = activePalette.id.ambientStyle
+    val hasOpaqueAnimatedBackdrop = effectiveBackdropStyle != AmbientThemeStyle.NONE &&
+        effectiveBackdropStyle != AmbientThemeStyle.SUNLIGHT
+    val bottomBarHeightPx = remember { androidx.compose.runtime.mutableIntStateOf(0) }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(RepsColors.Canvas),
+            .then(
+                if (hasOpaqueAnimatedBackdrop) Modifier else Modifier.background(RepsColors.Canvas),
+            ),
     ) {
         AmbientThemeBackdrop(
             palette = activePalette,
-            motionLevel = if (pauseRootBackdrop) ThemeMotionLevel.OFF else activeMotionLevel,
+            motionLevel = activeMotionLevel,
+            paused = pauseRootBackdrop,
             modifier = Modifier.fillMaxSize(),
+        )
+        var lastMainTabIndex by rememberSaveable { mutableIntStateOf(0) }
+        val resolvedTabIndex = when (currentRoute) {
+            RepsRoutes.LOG, RepsRoutes.LOG_DATE_PATTERN -> 0
+            RepsRoutes.CALENDAR -> 1
+            RepsRoutes.STATS, RepsRoutes.STATS_EXERCISE_PATTERN -> 2
+            RepsRoutes.BODY, RepsRoutes.SLEEP, RepsRoutes.SYNC -> 3
+            else -> null
+        }
+        if (resolvedTabIndex != null && resolvedTabIndex != lastMainTabIndex) {
+            SideEffect { lastMainTabIndex = resolvedTabIndex }
+        }
+        val activeTabIndex = resolvedTabIndex ?: lastMainTabIndex
+        val activeCompanion = com.cutstepssync.ui.theme.LocalGymCompanionId.current
+        val companionDirector = LocalCompanionDirector.current
+        val companionWorldEvents = LocalWorldEventState.current
+        val appContext = LocalContext.current
+        val imeVisible = WindowInsets.isImeVisible
+        val snackbarVisible by remember(snackbarHostState) {
+            derivedStateOf { snackbarHostState.currentSnackbarData != null }
+        }
+        val needsPromenadeLane = showBottomBar &&
+            activeCompanion != GymCompanionId.NONE &&
+            !hideCompanionStage &&
+            !imeVisible &&
+            !snackbarVisible &&
+            (companionDirector.inlineBadgeCount == 0 ||
+                companionDirector.isPromenadeWalking ||
+                activeTabIndex != companionDirector.activeTabIndex)
+        val promenadeHeight by androidx.compose.animation.core.animateDpAsState(
+            targetValue = if (needsPromenadeLane) 44.dp else 0.dp,
+            animationSpec = tween(durationMillis = 180),
+            label = "companion_promenade_lane_height",
         )
         CompositionLocalProvider(LocalAmbientBackdropActive provides true) {
             Scaffold(
@@ -687,28 +939,73 @@ fun RepsNavShell(
         },
         bottomBar = {
             if (showBottomBar) {
-                Column {
-                    HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
-                    NavigationBar(
-                        containerColor = RepsColors.NavBarSurface,
-                        tonalElevation = 0.dp,
-                    ) {
-                        tabs.forEach { tab ->
-                            val selected = currentRoute == tab.route ||
-                                (tab.route == RepsRoutes.LOG && currentRoute == RepsRoutes.LOG_DATE_PATTERN)
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateToTab(tab.route) },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = RepsColors.Accent,
-                                    selectedTextColor = RepsColors.Accent,
-                                    indicatorColor = RepsColors.SurfaceRaised,
-                                    unselectedIconColor = RepsColors.TextMuted,
-                                    unselectedTextColor = RepsColors.TextMuted,
+                val railInteraction = remember { MutableInteractionSource() }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (promenadeHeight > 0.dp) {
+                        // Dedicated translucent promenade stage above NavigationBar so the companion walks
+                        // freely over the living world with soft visual separation and zero boxed divider.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(promenadeHeight)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            RepsColors.NavBarSurface.copy(alpha = 0.24f),
+                                            RepsColors.NavBarSurface.copy(alpha = 0.62f),
+                                        ),
+                                    ),
+                                )
+                                .then(
+                                    if (needsPromenadeLane) {
+                                        Modifier
+                                            .semantics {
+                                                contentDescription = "${activeCompanion.label} companion"
+                                                role = Role.Button
+                                            }
+                                            .clickable(
+                                                interactionSource = railInteraction,
+                                                indication = null,
+                                            ) {
+                                                RepsHaptics.performPetTap(appContext)
+                                                companionDirector.emit(
+                                                    CompanionEventKind.PETTED,
+                                                    worldEvents = companionWorldEvents,
+                                                )
+                                            }
+                                    } else {
+                                        Modifier
+                                    },
                                 ),
-                            )
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { bottomBarHeightPx.intValue = it.height },
+                    ) {
+                        HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
+                        NavigationBar(
+                            containerColor = RepsColors.NavBarSurface,
+                            tonalElevation = 0.dp,
+                        ) {
+                            tabs.forEach { tab ->
+                                val selected = currentRoute == tab.route ||
+                                    (tab.route == RepsRoutes.LOG && currentRoute == RepsRoutes.LOG_DATE_PATTERN)
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateToTab(tab.route) },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = RepsColors.Accent,
+                                        selectedTextColor = RepsColors.Accent,
+                                        indicatorColor = RepsColors.SurfaceRaised,
+                                        unselectedIconColor = RepsColors.TextMuted,
+                                        unselectedTextColor = RepsColors.TextMuted,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -744,15 +1041,16 @@ fun RepsNavShell(
                 }
             }
 
-            NavHost(
-                navController = navController,
-                startDestination = RepsRoutes.LOG,
-                enterTransition = { fadeIn(animationSpec = tween(130)) },
-                exitTransition = { fadeOut(animationSpec = tween(100)) },
-                popEnterTransition = { fadeIn(animationSpec = tween(130)) },
-                popExitTransition = { fadeOut(animationSpec = tween(100)) },
-                modifier = Modifier.weight(1f),
-            ) {
+            Box(modifier = Modifier.weight(1f)) {
+                NavHost(
+                    navController = navController,
+                    startDestination = RepsRoutes.LOG,
+                    enterTransition = { fadeIn(animationSpec = tween(130)) },
+                    exitTransition = { fadeOut(animationSpec = tween(100)) },
+                    popEnterTransition = { fadeIn(animationSpec = tween(130)) },
+                    popExitTransition = { fadeOut(animationSpec = tween(100)) },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 composable(RepsRoutes.LOG) {
                     LogScreen(
                         today = uiState.today,
@@ -929,6 +1227,7 @@ fun RepsNavShell(
                         exercises = exercises,
                         allExercisesIncludingArchived = allExercisesIncludingArchived,
                         allSets = allSets,
+                        bodyMetrics = bodyMetrics,
                         onOpenExercise = { exerciseId ->
                             navController.navigate(RepsRoutes.statsExercise(exerciseId)) {
                                 launchSingleTop = true
@@ -955,6 +1254,7 @@ fun RepsNavShell(
                         exerciseId = exerciseId,
                         exercises = allExercisesIncludingArchived,
                         allSets = allSets,
+                        bodyMetrics = bodyMetrics,
                         onBack = { navController.popBackStack(RepsRoutes.STATS_EXERCISE_PATTERN, inclusive = true) },
                         onSelectExercise = { newId ->
                             navController.navigate(RepsRoutes.statsExercise(newId)) {
@@ -1079,6 +1379,7 @@ fun RepsNavShell(
                             }
                         },
                         onSetGuidedSessionsEnabled = onSetGuidedSessionsEnabled,
+                        onSetLiveWorkoutNotificationEnabled = onSetLiveWorkoutNotificationEnabled,
                         onSetBarbellWeightKg = onSetBarbellWeightKg,
                         onSetAvailablePlatesKg = onSetAvailablePlatesKg,
                         onSetSleepTargetHours = onSetSleepTargetHours,
@@ -1086,6 +1387,8 @@ fun RepsNavShell(
                         onEnableUsageAccess = onEnableUsageAccess,
                         onRecalculateAutoSleep = onRecalculateAutoSleep,
                         onSetWebhookConfig = onSetWebhookConfig,
+                        onSetSheetWeightPullEnabled = onSetSheetWeightPullEnabled,
+                        onPullSheetBodyNow = onPullSheetBodyNow,
                         onResetClassicExperience = onResetClassicExperience,
                     )
                 }
@@ -1117,21 +1420,63 @@ fun RepsNavShell(
                 }
 
                 composable(RepsRoutes.THEMES) {
+                    val milestoneStatus = remember(allSets) { evaluateCompanionMilestones(allSets) }
                     ThemeStudioScreen(
                         activePaletteId = RepsPaletteId.fromId(uiState.persistedSyncState?.themePaletteId),
                         activeMotionLevel = ThemeMotionLevel.fromId(uiState.persistedSyncState?.themeMotionLevel),
                         activeCompanionId = GymCompanionId.fromId(uiState.persistedSyncState?.gymCompanionId),
+                        activeCosmeticId = CompanionCosmeticId.fromId(uiState.persistedSyncState?.companionCosmeticId),
+                        milestoneStatus = milestoneStatus,
+                        gyroParallaxEnabled = uiState.persistedSyncState?.gyroParallaxEnabled == true,
+                        circadianSkyEnabled = uiState.persistedSyncState?.circadianSkyEnabled == true,
+                        liveWeatherCity = uiState.persistedSyncState?.liveWeatherCity.orEmpty(),
+                        cachedWeatherAtmosphere = com.cutstepssync.ui.theme.WeatherAtmosphere.fromCode(
+                            uiState.persistedSyncState?.cachedWeatherCode ?: 0,
+                        ),
+                        cachedWeatherTempC = uiState.persistedSyncState?.cachedWeatherTempC,
                         onSelectPalette = { id -> onSetThemePaletteId(id.id) },
                         onSelectMotionLevel = { lvl -> onSetThemeMotionLevel(lvl.id) },
                         onSelectCompanion = { comp -> onSetGymCompanionId(comp.id) },
+                        onSelectCosmetic = { gear -> onSetCompanionCosmeticId(gear.id) },
+                        onToggleGyroParallax = onSetGyroParallaxEnabled,
+                        onToggleCircadianSky = onSetCircadianSkyEnabled,
+                        onSaveWeatherCity = onSaveWeatherCity,
                         onResetAppearance = onResetAppearance,
                         onBack = { navController.popBackStack(RepsRoutes.THEMES, inclusive = true) },
+                    )
+                }
+            }
+                if (promenadeHeight > 0.dp) {
+                    // Lightweight zero-FBO bottom edge scrim softening scrolled cards into the promenade stage
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(18.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        ComposeColor.Transparent,
+                                        RepsColors.NavBarSurface.copy(alpha = 0.24f),
+                                    ),
+                                ),
+                            ),
                     )
                 }
             }
         }
     }
     }
+
+        // Global non-blocking Living Companion Promenade riding directly atop the NavigationBar hairline!
+        BottomEdgeCompanionStage(
+            activeTabIndex = activeTabIndex,
+            showBottomBar = showBottomBar,
+            hideOnCurrentRoute = hideCompanionStage,
+            hasActiveSnackbarProvider = { snackbarHostState.currentSnackbarData != null },
+            bottomBarHeightPxProvider = { bottomBarHeightPx.intValue },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 
     // Root-level import summary dialogs so imports triggered from Log->Templates OR Body->Data always display

@@ -66,7 +66,7 @@ enum class CsvFormatTab(
     TEMPLATES(
         label = "Templates",
         requiredColumns = "Template, Exercise",
-        optionalColumns = "Category, Exercise Type, Sort Order, Target Sets, Target Reps, Accent Color, Last Used Date",
+        optionalColumns = "Category, Exercise Type, Sort Order, Target Sets, Target Reps, Accent Color, Last Used Date, Superset Group",
         formatNotes = listOf(
             "Target Reps accepts a range like 8-12 or a single number like 10.",
             "Exercise Type: WEIGHT_REPS, BODYWEIGHT_REPS, TIME, or DISTANCE_TIME (defaults to WEIGHT_REPS).",
@@ -116,7 +116,7 @@ Running (Treadmill),Cardio,DISTANCE_TIME,"",false
     BODY(
         label = "Body & Sleep",
         requiredColumns = "Date (plus Weight/Waist/Sleep, OR FitNotes Measurement + Value)",
-        optionalColumns = "Weight Time, Waist (cm), Sleep (h), Sleep Start, Sleep End, Sleep Source, Notes",
+        optionalColumns = "Weight Time, Waist (cm), Sleep (h), Sleep Start, Sleep End, Sleep Source, Notes, Calories (kcal), Protein (g)",
         formatNotes = listOf(
             "Supports both Reps wide CSV and FitNotes BodyTracker CSV (Date,Time,Measurement,Value,Unit,Comment).",
             "Weight Time & Sleep Start/End: 24h HH:mm (or HH:mm:ss). On multi-weigh-in FitNotes days, earliest morning wins.",
@@ -132,8 +132,8 @@ Date,Weight (kg),Weight Time,Waist (cm),Sleep (h),Sleep Start,Sleep End,Sleep So
         requiredColumns = "Key, Value",
         optionalColumns = "Description",
         formatNotes = listOf(
-            "Supported keys: barbell_weight_kg, available_plates_kg, sleep_target_hours, sleep_fall_asleep_offset_min, theme_palette, hc_write_back_enabled, webhook_url, webhook_token.",
-            "sleep_fall_asleep_offset_min accepts 0 to 60. theme_palette accepts carbon, pitch, monochrome, or slate.",
+            "Core keys: barbell_weight_kg, available_plates_kg, sleep_target_hours, sleep_fall_asleep_offset_min, hc_write_back_enabled, guided_sessions_enabled, sheet_weight_pull_enabled, live_workout_notification_enabled, webhook_url, webhook_token.",
+            "Theme & companion keys: theme_palette (12 curated themes), theme_motion (off/subtle/vivid), gym_companion, companion_cosmetic, gyro_parallax_enabled, circadian_sky_enabled, live_weather_city.",
             "Webhook URL must be public HTTPS (localhost and raw IPs are rejected).",
         ),
         sampleCsv = """

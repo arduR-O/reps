@@ -65,6 +65,9 @@ interface WorkoutSetDao {
     @Query("SELECT * FROM workout_sets WHERE date = :date AND exerciseId = :exerciseId ORDER BY setOrder ASC, timestamp ASC, id ASC")
     suspend fun getSetsForDateAndExerciseOnce(date: String, exerciseId: Long): List<WorkoutSetEntity>
 
+    @Query("SELECT COUNT(DISTINCT date) FROM workout_sets WHERE date >= :cutoff AND date <= :today")
+    suspend fun countWorkoutDaysInRange(cutoff: String, today: String): Int
+
     @Query("SELECT COALESCE(MAX(setOrder), 0) FROM workout_sets WHERE date = :date AND exerciseId = :exerciseId")
     suspend fun getMaxSetOrder(date: String, exerciseId: Long): Int
 

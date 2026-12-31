@@ -2,6 +2,7 @@ package com.cutstepssync
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.cutstepssync.ui.theme.CompanionCosmeticId
 import com.cutstepssync.ui.theme.GymCompanionId
 import com.cutstepssync.ui.theme.RepsPaletteId
 import com.cutstepssync.ui.theme.ThemeMotionLevel
@@ -31,7 +32,18 @@ data class PersistedSyncState(
     val themePaletteId: String = DEFAULT_THEME_PALETTE_ID,
     val themeMotionLevel: String = DEFAULT_THEME_MOTION_LEVEL,
     val gymCompanionId: String = DEFAULT_GYM_COMPANION_ID,
+    val companionCosmeticId: String = DEFAULT_COMPANION_COSMETIC_ID,
+    val gyroParallaxEnabled: Boolean = false,
     val guidedSessionsEnabled: Boolean = DEFAULT_GUIDED_SESSIONS_ENABLED,
+    val liveWorkoutNotificationEnabled: Boolean = false,
+    val sheetWeightPullEnabled: Boolean = false,
+    val lastBodyPullTimestampMs: Long? = null,
+    val lastBodyPullSummary: String = "",
+    val circadianSkyEnabled: Boolean = false,
+    val liveWeatherCity: String = "",
+    val cachedWeatherCode: Int = 0,
+    val cachedWeatherTempC: Float? = null,
+    val cachedWeatherUpdatedMs: Long = 0L,
     val webhookUrl: String = WebhookClient.DEFAULT_ENDPOINT_URL,
     val webhookToken: String = WebhookClient.DEFAULT_TOKEN,
 ) {
@@ -40,6 +52,11 @@ data class PersistedSyncState(
         const val DEFAULT_THEME_PALETTE_ID: String = "carbon"
         const val DEFAULT_THEME_MOTION_LEVEL: String = "subtle"
         const val DEFAULT_GYM_COMPANION_ID: String = "none"
+        const val DEFAULT_COMPANION_COSMETIC_ID: String = "none"
+        const val DEFAULT_GYRO_PARALLAX_ENABLED: Boolean = false
+        const val DEFAULT_LIVE_WORKOUT_NOTIFICATION_ENABLED: Boolean = false
+        const val DEFAULT_SHEET_WEIGHT_PULL_ENABLED: Boolean = false
+        const val DEFAULT_CIRCADIAN_SKY_ENABLED: Boolean = false
         const val DEFAULT_GUIDED_SESSIONS_ENABLED: Boolean = false
     }
 }
@@ -81,7 +98,18 @@ class SyncPreferences(context: Context) {
         themePaletteId = RepsPaletteId.fromId(prefs.getString(KEY_THEME_PALETTE, PersistedSyncState.DEFAULT_THEME_PALETTE_ID)).id,
         themeMotionLevel = ThemeMotionLevel.fromId(prefs.getString(KEY_THEME_MOTION, PersistedSyncState.DEFAULT_THEME_MOTION_LEVEL)).id,
         gymCompanionId = GymCompanionId.fromId(prefs.getString(KEY_GYM_COMPANION, PersistedSyncState.DEFAULT_GYM_COMPANION_ID)).id,
+        companionCosmeticId = CompanionCosmeticId.fromId(prefs.getString(KEY_COMPANION_COSMETIC, PersistedSyncState.DEFAULT_COMPANION_COSMETIC_ID)).id,
+        gyroParallaxEnabled = prefs.getBoolean(KEY_GYRO_PARALLAX, false),
         guidedSessionsEnabled = prefs.getBoolean(KEY_GUIDED_SESSIONS, PersistedSyncState.DEFAULT_GUIDED_SESSIONS_ENABLED),
+        liveWorkoutNotificationEnabled = prefs.getBoolean(KEY_LIVE_WORKOUT_NOTIFICATION, false),
+        sheetWeightPullEnabled = prefs.getBoolean(KEY_SHEET_WEIGHT_PULL, false),
+        lastBodyPullTimestampMs = prefs.optionalLong(KEY_BODY_PULL_TS),
+        lastBodyPullSummary = prefs.getString(KEY_BODY_PULL_SUMMARY, "").orEmpty(),
+        circadianSkyEnabled = prefs.getBoolean(KEY_CIRCADIAN_SKY, false),
+        liveWeatherCity = prefs.getString(KEY_WEATHER_CITY, "").orEmpty(),
+        cachedWeatherCode = prefs.getInt(KEY_WEATHER_CODE, 0),
+        cachedWeatherTempC = if (prefs.contains(KEY_WEATHER_TEMP_C)) prefs.getFloat(KEY_WEATHER_TEMP_C, 0f) else null,
+        cachedWeatherUpdatedMs = prefs.getLong(KEY_WEATHER_UPDATED_MS, 0L),
         webhookUrl = if (prefs.contains(KEY_WEBHOOK_URL)) {
             prefs.getString(KEY_WEBHOOK_URL, "").orEmpty().trim()
         } else {
@@ -188,11 +216,10 @@ class SyncPreferences(context: Context) {
         prefs.edit().putString(KEY_THEME_MOTION, normalized).apply()
     }
 
-    /** Persist active optional gym companion (`none`, `iron_cat`, `pixel_shiba`, `mini_mech`, `zen_koi`, `capy_bro`). */
+    /** Persist active optional gym companion (`none`, `iron_cat`, `ember_drake`, `mini_mech`, `zen_koi`, `capy_bro`). */
     fun setGymCompanionId(companionId: String) {
-        val normalized = companionId.trim().lowercase()
-        if (GymCompanionId.entries.none { it.id == normalized }) return
-        prefs.edit().putString(KEY_GYM_COMPANION, normalized).apply()
+        val resolved = GymCompanionId.parseKnownOrLegacy(companionId) ?: return
+        prefs.edit().putString(KEY_GYM_COMPANION, resolved.id).apply()
     }
 
     /** Atomically persist palette, motion, companion (and optionally guided sessions) in one prefs transaction. */
@@ -201,6 +228,11 @@ class SyncPreferences(context: Context) {
         motionLevel: String,
         companionId: String,
         guidedSessionsEnabled: Boolean? = null,
+        companionCosmeticId: String? = null,
+        gyroParallaxEnabled: Boolean? = null,
+        liveWorkoutNotificationEnabled: Boolean? = null,
+        circadianSkyEnabled: Boolean? = null,
+        liveWeatherCity: String? = null,
     ) {
         val cleanPalette = RepsPaletteId.fromId(paletteId).id
         val cleanMotion = ThemeMotionLevel.fromId(motionLevel).id
@@ -212,6 +244,27 @@ class SyncPreferences(context: Context) {
             if (guidedSessionsEnabled != null) {
                 putBoolean(KEY_GUIDED_SESSIONS, guidedSessionsEnabled)
             }
+            if (companionCosmeticId != null) {
+                putString(KEY_COMPANION_COSMETIC, CompanionCosmeticId.fromId(companionCosmeticId).id)
+            }
+            if (gyroParallaxEnabled != null) {
+                putBoolean(KEY_GYRO_PARALLAX, gyroParallaxEnabled)
+            }
+            if (liveWorkoutNotificationEnabled != null) {
+                putBoolean(KEY_LIVE_WORKOUT_NOTIFICATION, liveWorkoutNotificationEnabled)
+            }
+            if (circadianSkyEnabled != null) {
+                putBoolean(KEY_CIRCADIAN_SKY, circadianSkyEnabled)
+            }
+            if (liveWeatherCity != null) {
+                val cleanCity = liveWeatherCity.trim()
+                putString(KEY_WEATHER_CITY, cleanCity)
+                if (cleanCity.isEmpty()) {
+                    putInt(KEY_WEATHER_CODE, 0)
+                    remove(KEY_WEATHER_TEMP_C)
+                    putLong(KEY_WEATHER_UPDATED_MS, 0L)
+                }
+            }
             apply()
         }
     }
@@ -219,6 +272,67 @@ class SyncPreferences(context: Context) {
     /** Persist opt-in preference for auto-entering Guided Session Mode vs classic FitNotes day overview. */
     fun setGuidedSessionsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_GUIDED_SESSIONS, enabled).apply()
+    }
+
+    /** Persist opt-in 3D gyroscope tilt parallax for living world backdrops. */
+    fun setGyroParallaxEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GYRO_PARALLAX, enabled).apply()
+    }
+
+    /** Persist active earned companion milestone cosmetic (`none`, `chalk_cloud`, `lifting_belt`, `gold_headband`, `iron_crown`). */
+    fun setCompanionCosmeticId(cosmeticId: String) {
+        val normalized = cosmeticId.trim().lowercase()
+        if (CompanionCosmeticId.entries.none { it.id == normalized }) return
+        prefs.edit().putString(KEY_COMPANION_COSMETIC, normalized).apply()
+    }
+
+    /** Persist opt-in lockscreen ongoing workout live card toggle. */
+    fun setLiveWorkoutNotificationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_WORKOUT_NOTIFICATION, enabled).apply()
+    }
+
+    /** Persist opt-in bidirectional Sheet weight/macro pull (Sheet owns weight; Reps owns workouts & sleep). */
+    fun setSheetWeightPullEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHEET_WEIGHT_PULL, enabled).apply()
+    }
+
+    /** Persist status summary from the latest Sheet body-metric pull. */
+    fun saveBodyPullResult(timestampMs: Long, summary: String) {
+        prefs.edit()
+            .putLong(KEY_BODY_PULL_TS, timestampMs)
+            .putString(KEY_BODY_PULL_SUMMARY, summary)
+            .apply()
+    }
+
+    /** Persist opt-in real-time circadian solar lighting across living worlds. */
+    fun setCircadianSkyEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CIRCADIAN_SKY, enabled).apply()
+    }
+
+    /** Persist optional city name for zero-permission Open-Meteo atmospheric weather coupling. */
+    fun setLiveWeatherCity(city: String) {
+        val clean = city.trim()
+        val previous = prefs.getString(KEY_WEATHER_CITY, "").orEmpty().trim()
+        prefs.edit().apply {
+            putString(KEY_WEATHER_CITY, clean)
+            if (clean.isEmpty() || !clean.equals(previous, ignoreCase = true)) {
+                // Never display stale previous-city weather if the new city lookup fails or is offline
+                putInt(KEY_WEATHER_CODE, 0)
+                remove(KEY_WEATHER_TEMP_C)
+                putLong(KEY_WEATHER_UPDATED_MS, 0L)
+            }
+            apply()
+        }
+    }
+
+    /** Cache fetched atmospheric weather code & temperature (3-hour TTL, zero location permission). */
+    fun saveWeatherCache(weatherCode: Int, tempC: Float?, updatedMs: Long) {
+        prefs.edit().apply {
+            putInt(KEY_WEATHER_CODE, weatherCode)
+            if (tempC != null && tempC.isFinite()) putFloat(KEY_WEATHER_TEMP_C, tempC) else remove(KEY_WEATHER_TEMP_C)
+            putLong(KEY_WEATHER_UPDATED_MS, updatedMs)
+            apply()
+        }
     }
 
     /**
@@ -279,7 +393,18 @@ class SyncPreferences(context: Context) {
         private const val KEY_THEME_PALETTE = "theme_palette"
         private const val KEY_THEME_MOTION = "theme_motion"
         private const val KEY_GYM_COMPANION = "gym_companion"
+        private const val KEY_COMPANION_COSMETIC = "companion_cosmetic"
+        private const val KEY_GYRO_PARALLAX = "gyro_parallax_enabled"
         private const val KEY_GUIDED_SESSIONS = "guided_sessions_enabled"
+        private const val KEY_LIVE_WORKOUT_NOTIFICATION = "live_workout_notification_enabled"
+        private const val KEY_SHEET_WEIGHT_PULL = "sheet_weight_pull_enabled"
+        private const val KEY_BODY_PULL_TS = "last_body_pull_ts"
+        private const val KEY_BODY_PULL_SUMMARY = "last_body_pull_summary"
+        private const val KEY_CIRCADIAN_SKY = "circadian_sky_enabled"
+        private const val KEY_WEATHER_CITY = "live_weather_city"
+        private const val KEY_WEATHER_CODE = "cached_weather_code"
+        private const val KEY_WEATHER_TEMP_C = "cached_weather_temp_c"
+        private const val KEY_WEATHER_UPDATED_MS = "cached_weather_updated_ms"
         private const val KEY_WEBHOOK_URL = "webhook_url"
         private const val KEY_WEBHOOK_TOKEN = "webhook_token"
 

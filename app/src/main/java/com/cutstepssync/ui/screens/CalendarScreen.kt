@@ -47,6 +47,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -158,9 +159,11 @@ fun CalendarScreen(
     }
     val streakWeeks = remember(allSets, today) { WorkoutAnalytics.activeWeeklyStreak(allSets, today) }
 
+    val worldEvents = com.cutstepssync.ui.theme.LocalWorldEventState.current
     Column(
         modifier = modifier
             .fillMaxSize()
+            .nestedScroll(worldEvents.scrollConnection)
             .background(RepsColors.ScreenBackground)
             .verticalScroll(rememberScrollState())
             .padding(vertical = 8.dp),

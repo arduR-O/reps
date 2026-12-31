@@ -461,6 +461,10 @@ class WorkoutRepository(
                         weightKg = metric.weightKg ?: existing.weightKg,
                         waistCm = metric.waistCm ?: existing.waistCm,
                         notes = metric.notes ?: existing.notes,
+                        weightTimeMinutes = metric.weightTimeMinutes ?: existing.weightTimeMinutes,
+                        waistTimeMinutes = metric.waistTimeMinutes ?: existing.waistTimeMinutes,
+                        caloriesKcal = metric.caloriesKcal ?: existing.caloriesKcal,
+                        proteinGrams = metric.proteinGrams ?: existing.proteinGrams,
                         sleepHours = metric.sleepHours ?: existing.sleepHours,
                         sleepStartMinutes = when {
                             metric.sleepHours == null -> existing.sleepStartMinutes
@@ -481,6 +485,10 @@ class WorkoutRepository(
                         weightKg = metric.weightKg ?: existing.weightKg,
                         waistCm = metric.waistCm ?: existing.waistCm,
                         notes = metric.notes ?: existing.notes,
+                        weightTimeMinutes = metric.weightTimeMinutes ?: existing.weightTimeMinutes,
+                        waistTimeMinutes = metric.waistTimeMinutes ?: existing.waistTimeMinutes,
+                        caloriesKcal = metric.caloriesKcal ?: existing.caloriesKcal,
+                        proteinGrams = metric.proteinGrams ?: existing.proteinGrams,
                         sleepHours = existing.sleepHours,
                         sleepStartMinutes = existing.sleepStartMinutes,
                         sleepEndMinutes = existing.sleepEndMinutes,
@@ -511,16 +519,16 @@ class WorkoutRepository(
             val existing = bodyMetricDao.getByDate(date)
             if (weightKg == null && waistCm == null) {
                 if (existing == null) return@withTransaction null
-                if (existing.sleepHours == null && existing.notes.isNullOrBlank()) {
-                    bodyMetricDao.delete(existing)
-                    return@withTransaction null
-                }
                 val cleared = existing.copy(
                     weightKg = null,
                     waistCm = null,
                     weightTimeMinutes = null,
                     waistTimeMinutes = null,
                 )
+                if (!cleared.hasAnyData()) {
+                    bodyMetricDao.delete(existing)
+                    return@withTransaction null
+                }
                 bodyMetricDao.upsert(cleared)
                 return@withTransaction cleared
             }
@@ -613,7 +621,8 @@ class WorkoutRepository(
             ""
         }
 
-        val configuredUrl = syncPreferences.load().webhookUrl.trim()
+        val prefsSnapshot = syncPreferences.load()
+        val configuredUrl = prefsSnapshot.webhookUrl.trim()
         if (configuredUrl.isEmpty()) {
             return@withContext WebhookActionOutcome(
                 succeeded = true,
@@ -632,6 +641,8 @@ class WorkoutRepository(
                 sleepStart = toSave.sleepStartMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
                 sleepEnd = toSave.sleepEndMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
                 sleepSource = if (toSave.sleepHours != null) toSave.sleepSource else null,
+                // When Sheet owns weight pull, never clobber LLM-logged weights on outgoing sleep/waist pushes
+                includeWeight = !prefsSnapshot.sheetWeightPullEnabled,
             )
             val msg = "HTTP ${response.httpCode} — ${response.responseBody}$hcNote"
             syncPreferences.saveBodySyncResult(
@@ -698,7 +709,8 @@ class WorkoutRepository(
             updated
         } ?: return@withContext false
 
-        if (syncToWebhook && syncPreferences.load().webhookUrl.isNotBlank()) {
+        val autoPrefs = syncPreferences.load()
+        if (syncToWebhook && autoPrefs.webhookUrl.isNotBlank()) {
             runCatching {
                 val response = webhookClient.postBodyMetric(
                     date = written.date,
@@ -709,6 +721,7 @@ class WorkoutRepository(
                     sleepStart = written.sleepStartMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
                     sleepEnd = written.sleepEndMinutes?.let(SleepInferenceEngine::formatMinutesOfDay),
                     sleepSource = if (written.sleepHours != null) written.sleepSource else null,
+                    includeWeight = !autoPrefs.sheetWeightPullEnabled,
                 )
                 syncPreferences.saveBodySyncResult(
                     timestampMs = System.currentTimeMillis(),
@@ -718,6 +731,61 @@ class WorkoutRepository(
             }
         }
         true
+    }
+
+    /**
+     * Pull Sheet-owned daily weights, optional waist, and kcal/protein from the configured Apps Script
+     * webhook (`type = "pull_body"`). Strictly preserves local Reps-owned sleep and notes!
+     */
+    suspend fun pullBodyMetricsFromSheet(daysBack: Int = 60): WebhookActionOutcome = withContext(Dispatchers.IO) {
+        val url = syncPreferences.load().webhookUrl.trim()
+        if (url.isEmpty()) {
+            return@withContext WebhookActionOutcome(
+                succeeded = false,
+                message = "Configure webhook URL first to pull from Sheet.",
+                retryable = false,
+            )
+        }
+        try {
+            val result = webhookClient.pullBodyMetrics(daysBack = daysBack)
+            if (!result.isSuccessful) {
+                syncPreferences.saveBodyPullResult(System.currentTimeMillis(), result.responseSummary)
+                return@withContext WebhookActionOutcome(
+                    succeeded = false,
+                    message = result.responseSummary,
+                    retryable = result.isRetryable,
+                )
+            }
+            var updatedCount = 0
+            db.withTransaction {
+                result.rows.forEach { row ->
+                    val existing = bodyMetricDao.getByDate(row.date)
+                    val merged = (existing ?: BodyMetricEntity(date = row.date)).copy(
+                        weightKg = row.weightKg ?: existing?.weightKg,
+                        waistCm = row.waistCm ?: existing?.waistCm,
+                        caloriesKcal = row.caloriesKcal ?: existing?.caloriesKcal,
+                        proteinGrams = row.proteinGrams ?: existing?.proteinGrams,
+                    )
+                    if (merged != existing) {
+                        bodyMetricDao.upsert(merged)
+                        updatedCount++
+                    }
+                }
+            }
+            val summary = if (updatedCount > 0) {
+                "Synced $updatedCount day(s) from Sheet"
+            } else {
+                "Sheet up to date (${result.rows.size} checked)"
+            }
+            syncPreferences.saveBodyPullResult(System.currentTimeMillis(), summary)
+            WebhookActionOutcome(succeeded = true, message = summary, retryable = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = "Sheet pull failed: ${e.message ?: e.javaClass.simpleName}"
+            syncPreferences.saveBodyPullResult(System.currentTimeMillis(), msg)
+            WebhookActionOutcome(succeeded = false, message = msg, retryable = true)
+        }
     }
 
     /** Run UsageStats + Health Connect sleep inference for [date] and persist if no MANUAL entry exists. */
@@ -824,16 +892,16 @@ class WorkoutRepository(
     suspend fun clearSleepLocal(date: String): BodyMetricEntity? = withContext(Dispatchers.IO) {
         db.withTransaction {
             val existing = bodyMetricDao.getByDate(date) ?: return@withTransaction null
-            if (existing.weightKg == null && existing.waistCm == null && existing.notes.isNullOrBlank()) {
-                bodyMetricDao.delete(existing)
-                return@withTransaction null
-            }
             val cleared = existing.copy(
                 sleepHours = null,
                 sleepStartMinutes = null,
                 sleepEndMinutes = null,
                 sleepSource = "MANUAL",
             )
+            if (!cleared.hasAnyData()) {
+                bodyMetricDao.delete(existing)
+                return@withTransaction null
+            }
             bodyMetricDao.upsert(cleared)
             cleared
         }
@@ -975,6 +1043,7 @@ class WorkoutRepository(
                                 targetSets = row.targetSets,
                                 targetReps = row.targetReps,
                                 targetRepsMax = row.targetRepsMax,
+                                supersetGroup = row.supersetGroup,
                             ),
                         )
                     }
@@ -1124,6 +1193,8 @@ class WorkoutRepository(
                         notes = row.notes ?: existing.notes,
                         weightTimeMinutes = row.weightTimeMinutes ?: existing.weightTimeMinutes,
                         waistTimeMinutes = row.waistTimeMinutes ?: existing.waistTimeMinutes,
+                        caloriesKcal = row.caloriesKcal ?: existing.caloriesKcal,
+                        proteinGrams = row.proteinGrams ?: existing.proteinGrams,
                         sleepHours = if (canApplySleep) row.sleepHours else existing.sleepHours,
                         sleepStartMinutes = when {
                             !canApplySleep -> existing.sleepStartMinutes
@@ -1169,7 +1240,7 @@ class WorkoutRepository(
         parsed.valuesByKey.forEach { (key, value) ->
             when (key) {
                 RepsCsvSchemas.KEY_BARBELL_WEIGHT_KG -> {
-                    val weight = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 5.0..50.0 }
+                    val weight = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..60.0 }
                     if (weight != null) {
                         syncPreferences.setBarbellWeightKg(weight)
                         applied++
@@ -1227,13 +1298,68 @@ class WorkoutRepository(
                     }
                 }
                 RepsCsvSchemas.KEY_GYM_COMPANION -> {
-                    val normalized = value.trim().lowercase(Locale.ROOT)
-                    if (normalized in com.cutstepssync.ui.theme.GymCompanionId.entries.map { it.id }.toSet()) {
-                        syncPreferences.setGymCompanionId(normalized)
+                    val resolved = com.cutstepssync.ui.theme.GymCompanionId.parseKnownOrLegacy(value)
+                    if (resolved != null) {
+                        syncPreferences.setGymCompanionId(resolved.id)
                         applied++
                     } else {
                         ignored++
                     }
+                }
+                RepsCsvSchemas.KEY_COMPANION_COSMETIC -> {
+                    val normalized = value.trim().lowercase(Locale.ROOT)
+                    if (normalized in com.cutstepssync.ui.theme.CompanionCosmeticId.entries.map { it.id }.toSet()) {
+                        syncPreferences.setCompanionCosmeticId(normalized)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_GYRO_PARALLAX -> {
+                    val parsedBool = when (value.trim().lowercase(Locale.ROOT)) {
+                        "true", "1", "yes" -> true
+                        "false", "0", "no" -> false
+                        else -> null
+                    }
+                    if (parsedBool != null) {
+                        syncPreferences.setGyroParallaxEnabled(parsedBool)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_LIVE_WORKOUT_NOTIFICATION -> {
+                    val parsedBool = RepsCsvSchemas.parseBoolean(value)
+                    if (parsedBool != null) {
+                        val effective = parsedBool &&
+                            com.cutstepssync.notifications.WorkoutLiveNotification.hasPostPermission(context)
+                        syncPreferences.setLiveWorkoutNotificationEnabled(effective)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_SHEET_WEIGHT_PULL -> {
+                    val parsedBool = RepsCsvSchemas.parseBoolean(value)
+                    if (parsedBool != null) {
+                        syncPreferences.setSheetWeightPullEnabled(parsedBool)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_CIRCADIAN_SKY -> {
+                    val parsedBool = RepsCsvSchemas.parseBoolean(value)
+                    if (parsedBool != null) {
+                        syncPreferences.setCircadianSkyEnabled(parsedBool)
+                        applied++
+                    } else {
+                        ignored++
+                    }
+                }
+                RepsCsvSchemas.KEY_LIVE_WEATHER_CITY -> {
+                    syncPreferences.setLiveWeatherCity(value.trim())
+                    applied++
                 }
                 RepsCsvSchemas.KEY_GUIDED_SESSIONS -> {
                     val parsedBool = when (value.trim().lowercase(Locale.ROOT)) {
@@ -1682,6 +1808,8 @@ class WorkoutRepository(
                             notes = metric.notes ?: existing.notes,
                             weightTimeMinutes = metric.weightTimeMinutes ?: existing.weightTimeMinutes,
                             waistTimeMinutes = metric.waistTimeMinutes ?: existing.waistTimeMinutes,
+                            caloriesKcal = metric.caloriesKcal ?: existing.caloriesKcal,
+                            proteinGrams = metric.proteinGrams ?: existing.proteinGrams,
                         )
                     }
                     if (existing == null || merged != existing) {
@@ -1709,6 +1837,7 @@ class WorkoutRepository(
                             targetSets = item.targetSets,
                             targetReps = item.targetReps,
                             targetRepsMax = item.targetRepsMax,
+                            supersetGroup = item.supersetGroup,
                         )
                     }
                     if (resolvedItems.isNotEmpty()) {

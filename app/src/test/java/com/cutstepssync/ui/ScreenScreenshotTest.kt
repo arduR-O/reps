@@ -76,6 +76,7 @@ import com.cutstepssync.ui.screens.TemplateLoadModeDialog
 import com.cutstepssync.ui.screens.TemplatesSheetContent
 import com.cutstepssync.ui.screens.ThemeStudioScreen
 import com.cutstepssync.ui.theme.AmbientThemeBackdrop
+import com.cutstepssync.ui.theme.CompanionMood
 import com.cutstepssync.ui.theme.GymCompanionId
 import com.cutstepssync.ui.theme.LocalAmbientBackdropActive
 import com.cutstepssync.ui.theme.LocalRepsPalette
@@ -1281,7 +1282,7 @@ class ScreenScreenshotTest {
                 selectedTab = 0,
                 paletteId = RepsPaletteId.AERIAL_TIDE,
                 motionLevel = ThemeMotionLevel.VIVID,
-                companionId = GymCompanionId.PIXEL_SHIBA,
+                companionId = GymCompanionId.EMBER_DRAKE,
             ) {
                 LogScreen(
                     today = today.plusDays(1),
@@ -1692,7 +1693,7 @@ class ScreenScreenshotTest {
                 selectedTab = 0,
                 paletteId = RepsPaletteId.AERIAL_TIDE,
                 motionLevel = ThemeMotionLevel.VIVID,
-                companionId = GymCompanionId.PIXEL_SHIBA,
+                companionId = GymCompanionId.EMBER_DRAKE,
             ) {
                 LogScreen(
                     today = today,
@@ -1765,12 +1766,345 @@ class ScreenScreenshotTest {
         composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/43_log_synthwave_stage.png")
     }
 
+    @Test
+    fun capture44_logAuroraFjordStage() {
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.AURORA_FJORD,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.CAPY_BRO,
+                companionCosmeticId = com.cutstepssync.ui.theme.CompanionCosmeticId.IRON_CROWN,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = emptyList(),
+                    templates = fixtureTemplates,
+                    queuedByDate = emptyMap(),
+                    activeExerciseIdByDate = emptyMap(),
+                    hcWriteBackEnabled = false,
+                    hasWriteExercisePermission = false,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/44_log_aurora_fjord_stage.png")
+    }
+
+    @Test
+    fun capture45_logLiquidPrismStage() {
+        composeRule.setContent {
+            PhoneShell(
+                selectedTab = 0,
+                paletteId = RepsPaletteId.LIQUID_PRISM,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.MINI_MECH,
+            ) {
+                LogScreen(
+                    today = today,
+                    selectedDate = today,
+                    exercises = fixtureExercises,
+                    allSets = emptyList(),
+                    templates = fixtureTemplates,
+                    queuedByDate = emptyMap(),
+                    activeExerciseIdByDate = emptyMap(),
+                    hcWriteBackEnabled = false,
+                    hasWriteExercisePermission = false,
+                    isSyncingWorkouts = false,
+                    onSelectDate = {},
+                    onSelectExercise = { _, _ -> },
+                    onAddExerciseToDate = { _, _ -> },
+                    onCreateAndAddExercise = { _, _, _, _ -> },
+                    onCreateExerciseOnly = { _, _, _, _ -> },
+                    onApplyTemplate = { _, _, _ -> },
+                    onSaveTemplate = { _, _, _, _ -> },
+                    onSaveDateAsTemplate = { _, _, _ -> },
+                    onDeleteTemplate = {},
+                    onLogSet = { _, _, _, _, _, _, _, _, _ -> },
+                    onUpdateSet = {},
+                    onDeleteSetWithUndo = {},
+                    onOpenExerciseStats = {},
+                    onFinishWorkout = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/45_log_liquid_prism_stage.png")
+    }
+
+    @Test
+    fun capture47_exerciseStatsRelativeStrength() {
+        composeRule.setContent {
+            RepsTheme(paletteId = RepsPaletteId.CARBON) {
+                com.cutstepssync.ui.screens.ExerciseStatsScreen(
+                    today = today,
+                    exerciseId = 1L,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    bodyMetrics = fixtureBodyMetrics,
+                    onBack = {},
+                    onSelectExercise = {},
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/47_exercise_stats_relative_strength.png")
+    }
+
+    @Test
+    fun capture48_themeStudioV4() {
+        val milestones = com.cutstepssync.ui.theme.CompanionMilestoneStatus(
+            totalSets = 142,
+            totalVolumeKg = 48_200.0,
+            totalPrs = 12,
+            heaviestLiftKg = 110.0,
+            unlocked = com.cutstepssync.ui.theme.CompanionCosmeticId.entries.toSet(),
+        )
+        composeRule.setContent {
+            RepsTheme(
+                paletteId = RepsPaletteId.AURORA_FJORD,
+                motionLevel = ThemeMotionLevel.VIVID,
+                companionId = GymCompanionId.IRON_CAT,
+                companionCosmeticId = com.cutstepssync.ui.theme.CompanionCosmeticId.GOLD_HEADBAND,
+            ) {
+                ThemeStudioScreen(
+                    activePaletteId = RepsPaletteId.AURORA_FJORD,
+                    activeMotionLevel = ThemeMotionLevel.VIVID,
+                    activeCompanionId = GymCompanionId.IRON_CAT,
+                    activeCosmeticId = com.cutstepssync.ui.theme.CompanionCosmeticId.GOLD_HEADBAND,
+                    milestoneStatus = milestones,
+                    gyroParallaxEnabled = true,
+                    onSelectPalette = {},
+                    onSelectMotionLevel = {},
+                    onSelectCompanion = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/48_theme_studio_v4.png")
+    }
+
+    @Test
+    fun capture49_petContactSheetZoomed() {
+        val pets = listOf(
+            GymCompanionId.IRON_CAT,
+            GymCompanionId.EMBER_DRAKE,
+            GymCompanionId.MINI_MECH,
+            GymCompanionId.ZEN_KOI,
+            GymCompanionId.CAPY_BRO,
+        )
+        composeRule.setContent {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top half: Dark OLED (Aurora Fjord accent) — IDLE, LIFT, CELEBRATE zoomed big!
+                RepsTheme(
+                    paletteId = RepsPaletteId.AURORA_FJORD,
+                    motionLevel = ThemeMotionLevel.VIVID,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(Color(0xFF06080D))
+                            .padding(horizontal = 10.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "24×24 LIVING COMPANIONS · OLED DARK (IDLE / LIFT / PR)",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF9FB4C8),
+                        )
+                        listOf(
+                            "IDLE" to CompanionMood.IDLE,
+                            "LIFT" to CompanionMood.LOGGED_SET,
+                            "PR" to CompanionMood.PR_CELEBRATION,
+                        ).forEach { (rowLabel, mood) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                pets.forEach { pet ->
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        com.cutstepssync.ui.theme.GymCompanionBadge(
+                                            companionId = pet,
+                                            mood = mood,
+                                            width = 64.dp,
+                                            height = 64.dp,
+                                            animate = false,
+                                            showThemeAccessory = false,
+                                            clickable = false,
+                                            registerAsInlineAnchor = false,
+                                        )
+                                        Text(
+                                            text = if (rowLabel == "IDLE") pet.label else rowLabel,
+                                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFD8E4F0),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Bottom half: Daylight Paper — IDLE + WALK/SKATEBOARD + SLEEP zoomed big!
+                RepsTheme(
+                    paletteId = RepsPaletteId.PAPER,
+                    motionLevel = ThemeMotionLevel.VIVID,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(Color(0xFFF4EFE6))
+                            .padding(horizontal = 10.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "24×24 LIVING COMPANIONS · DAYLIGHT PAPER (IDLE / WALK / SLEEP)",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF4D453E),
+                        )
+                        listOf(
+                            Triple("IDLE", CompanionMood.IDLE, false),
+                            Triple("WALK", CompanionMood.IDLE, true),
+                            Triple("SLEEP", CompanionMood.REST_DAY, false),
+                        ).forEach { (rowLabel, mood, walking) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                pets.forEach { pet ->
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        com.cutstepssync.ui.theme.GymCompanionBadge(
+                                            companionId = pet,
+                                            mood = mood,
+                                            width = 64.dp,
+                                            height = 64.dp,
+                                            animate = false,
+                                            showThemeAccessory = false,
+                                            clickable = false,
+                                            forceWalkingPreview = walking,
+                                            registerAsInlineAnchor = false,
+                                        )
+                                        Text(
+                                            text = if (rowLabel == "IDLE") pet.label else rowLabel,
+                                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF1D1A16),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/49_pet_contact_sheet_zoomed.png")
+    }
+
+    @Test
+    fun capture50_statsBreakdownMuscleHeatmap() {
+        composeRule.setContent {
+            PhoneShell(selectedTab = 2) {
+                StatsOverviewScreen(
+                    today = today,
+                    exercises = fixtureExercises,
+                    allSets = fixtureSets,
+                    bodyMetrics = fixtureBodyMetrics,
+                    onOpenExercise = {},
+                    initialSegment = StatsTabSegment.BREAKDOWN,
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/50_stats_muscle_heatmap.png")
+    }
+
+    @Test
+    fun capture51_barbellWarmupLadder() {
+        val plates = PersistedSyncState.DEFAULT_AVAILABLE_PLATES_KG
+        val breakdown = WorkoutAnalytics.calculatePlates(100.0, barWeightKg = 20.0, availablePlatesKg = plates)
+        composeRule.setContent {
+            RepsTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RepsColors.Canvas)
+                        .padding(20.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RepsColors.Surface, androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                            .padding(20.dp),
+                    ) {
+                        Text(
+                            text = "Plates · 100 kg",
+                            style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                            color = RepsColors.TextPrimary,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                        com.cutstepssync.ui.screens.PlateCalculatorContent(
+                            weightText = "100",
+                            onWeightTextChange = {},
+                            activeWeight = 100.0,
+                            barWeightKg = 20.0,
+                            enabledPlates = plates,
+                            breakdown = breakdown,
+                            onSelectBarPreset = {},
+                            onOpenCustomBar = {},
+                            onTogglePlate = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage("build/outputs/roborazzi/51_barbell_warmup_ladder.png")
+    }
+
+    @Test
+    fun capture52_sessionPosterSixExercises() {
+        val daySets = fixtureSets.filter { it.set.date == today.toString() }
+        val bmp = com.cutstepssync.ui.share.WorkoutPosterRenderer.renderSessionPoster(
+            date = today,
+            daySets = daySets,
+            summary = WorkoutAnalytics.summarizeSession(today.toString(), daySets),
+            palette = com.cutstepssync.ui.theme.RepsPalettes.AURORA_FJORD,
+            templateName = "Upper A",
+        )
+        val outFile = java.io.File("build/outputs/roborazzi/52_session_poster_preview.png")
+        outFile.parentFile?.mkdirs()
+        outFile.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 95, it) }
+        bmp.recycle()
+    }
+
     @Composable
     private fun PhoneShell(
         selectedTab: Int,
         paletteId: RepsPaletteId = RepsPaletteId.CARBON,
         motionLevel: ThemeMotionLevel = ThemeMotionLevel.SUBTLE,
         companionId: GymCompanionId = GymCompanionId.NONE,
+        companionCosmeticId: com.cutstepssync.ui.theme.CompanionCosmeticId = com.cutstepssync.ui.theme.CompanionCosmeticId.NONE,
         content: @Composable () -> Unit,
     ) {
         val navItems = listOf(
@@ -1783,6 +2117,7 @@ class ScreenScreenshotTest {
             paletteId = paletteId,
             motionLevel = motionLevel,
             companionId = companionId,
+            companionCosmeticId = companionCosmeticId,
         ) {
             Box(
                 modifier = Modifier

@@ -77,7 +77,8 @@ internal suspend fun runPacedMonotonicClock(
             now
         }
         nextTargetNanos = maxOf(nextTargetNanos + intervalNs, frameNanos + intervalNs / 2L)
-        val sleepMs = (nextTargetNanos - System.nanoTime() - 2_500_000L) / 1_000_000L
+        val preWakeNs = if (targetFps >= 60) 2_000_000L else 2_500_000L
+        val sleepMs = (nextTargetNanos - System.nanoTime() - preWakeNs) / 1_000_000L
         if (sleepMs >= 1L) {
             delay(sleepMs)
         }
