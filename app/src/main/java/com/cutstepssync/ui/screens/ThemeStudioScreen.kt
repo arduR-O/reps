@@ -1,6 +1,5 @@
 package com.cutstepssync.ui.screens
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,9 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -94,11 +90,13 @@ fun ThemeStudioScreen(
     }
 
     val filteredThemePairs = remember(selectedCategory) {
-        val list = when (selectedCategory) {
-            RepsThemeCategory.ALL -> RepsPaletteId.entries
-            else -> RepsPaletteId.entries.filter { it.category == selectedCategory }
-        }
-        list.chunked(2)
+        RepsPaletteId.entries
+            .filter { it.matchesCategory(selectedCategory) }
+            .chunked(2)
+    }
+
+    val selectableCompanions = remember {
+        GymCompanionId.entries.filter { it != GymCompanionId.NONE }
     }
 
     // Only count motionLevel as customized when an animated theme is actually active
@@ -109,7 +107,7 @@ fun ThemeStudioScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(RepsColors.ScreenBackground),
+            .background(RepsColors.UtilityScreenBackground),
     ) {
         Row(
             modifier = Modifier
@@ -161,7 +159,7 @@ fun ThemeStudioScreen(
         }
         HorizontalDivider(color = RepsColors.Border, thickness = 1.dp)
 
-        // LazyColumn disposes offscreen preview & swatches cleanly (zero offscreen animations or eager 12-card cost)
+        // LazyColumn disposes offscreen preview & swatches cleanly (zero offscreen clocks)
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
@@ -184,6 +182,108 @@ fun ThemeStudioScreen(
                         previewTriggerNonce++
                     },
                 )
+            }
+
+            // 5-up Pixel Companion Strip sits directly under live preview so toggling Off <-> pet never jumps the strip
+            item(key = "companion_strip") {
+                FlatCard(contentPadding = PaddingValues(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Gym Companion",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = RepsColors.TextPrimary,
+                            )
+                            Text(
+                                text = activeCompanionId.tagline,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RepsColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val isOff = activeCompanionId == GymCompanionId.NONE
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isOff) RepsColors.AccentSubtle else RepsColors.Canvas.copy(alpha = 0.72f))
+                                .border(
+                                    width = if (isOff) 1.25.dp else 1.dp,
+                                    color = if (isOff) RepsColors.Accent else RepsColors.Border,
+                                    shape = RoundedCornerShape(8.dp),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectCompanion(GymCompanionId.NONE)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Off",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isOff) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (isOff) RepsColors.Accent else RepsColors.TextSecondary,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        selectableCompanions.forEach { comp ->
+                            val selected = comp == activeCompanionId
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) RepsColors.SurfaceRaised else RepsColors.Canvas.copy(alpha = 0.72f))
+                                    .border(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) RepsColors.Accent else RepsColors.Border,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectCompanion(comp)
+                                    }
+                                    .padding(horizontal = 3.dp, vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                // Base pixel portrait (theme accessories appear live on the stage preview above)
+                                GymCompanionBadge(
+                                    companionId = comp,
+                                    mood = if (selected) previewMood else CompanionMood.IDLE,
+                                    width = 42.dp,
+                                    height = 42.dp,
+                                    animate = false,
+                                    showThemeAccessory = false,
+                                    clickable = false,
+                                )
+                                Text(
+                                    text = comp.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) RepsColors.Accent else RepsColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Motion Intensity card shown whenever an animated theme OR gym companion is active
@@ -221,104 +321,6 @@ fun ThemeStudioScreen(
                 }
             }
 
-            // 5-up Gym Companion Strip — all 5 companions visible above the fold with zero edge clipping
-            item(key = "companion_strip") {
-                FlatCard(contentPadding = PaddingValues(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Gym Companion",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = RepsColors.TextPrimary,
-                        )
-                        Text(
-                            text = activeCompanionId.tagline,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = RepsColors.TextSecondary,
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        GymCompanionId.entries.forEach { comp ->
-                            val selected = comp == activeCompanionId
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) RepsColors.SurfaceRaised else RepsColors.Canvas.copy(alpha = 0.72f))
-                                    .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) RepsColors.Accent else RepsColors.Border,
-                                        shape = RoundedCornerShape(10.dp),
-                                    )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectCompanion(comp)
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier.height(32.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (comp == GymCompanionId.NONE) {
-                                        val iconTint = if (selected) RepsColors.Accent else RepsColors.TextMuted
-                                        Canvas(modifier = Modifier.size(18.dp)) {
-                                            val strokeW = 1.6.dp.toPx()
-                                            val r = (size.minDimension - strokeW) / 2f
-                                            drawCircle(
-                                                color = iconTint,
-                                                radius = r,
-                                                style = Stroke(width = strokeW),
-                                            )
-                                            val inset = r * 0.68f
-                                            drawLine(
-                                                color = iconTint,
-                                                start = Offset(center.x - inset, center.y + inset),
-                                                end = Offset(center.x + inset, center.y - inset),
-                                                strokeWidth = strokeW,
-                                                cap = StrokeCap.Round,
-                                            )
-                                        }
-                                    } else {
-                                        // Only the live preview above animates continuously; chips stay calm static portraits
-                                        GymCompanionBadge(
-                                            companionId = comp,
-                                            mood = if (selected) previewMood else CompanionMood.IDLE,
-                                            width = 40.dp,
-                                            height = 30.dp,
-                                            animate = false,
-                                            onTap = { onSelectCompanion(comp) },
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = comp.shortLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (selected) RepsColors.Accent else RepsColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // Theme Category Filter
             item(key = "category_filter") {
                 LazyRow(
@@ -326,11 +328,7 @@ fun ThemeStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(RepsThemeCategory.entries, key = { it.name }) { cat ->
-                        val count = if (cat == RepsThemeCategory.ALL) {
-                            RepsPaletteId.entries.size
-                        } else {
-                            RepsPaletteId.entries.count { it.category == cat }
-                        }
+                        val count = RepsPaletteId.entries.count { it.matchesCategory(cat) }
                         FlatFilterChip(
                             label = "${cat.label} ($count)",
                             selected = selectedCategory == cat,
@@ -340,7 +338,7 @@ fun ThemeStudioScreen(
                 }
             }
 
-            // 2-column rich theme swatch grid (lazy rows, static swatches -> zero simultaneous background clocks)
+            // 2-column living-world gallery grid (static thumbnails -> zero offscreen clocks)
             items(
                 items = filteredThemePairs,
                 key = { pair -> pair.joinToString("_") { it.id } },
@@ -386,6 +384,7 @@ private fun LiveThemePreviewCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = if (palette.id.isAnimated) 186.dp else 132.dp)
             .clip(shape)
             .background(palette.canvas)
             .border(1.dp, palette.borderStrong, shape),
@@ -448,21 +447,36 @@ private fun LiveThemePreviewCard(
                     }
                 }
                 if (companionId != GymCompanionId.NONE) {
-                    GymCompanionBadge(
-                        companionId = companionId,
-                        mood = mood,
-                        width = 48.dp,
-                        height = 38.dp,
-                        onTap = onTestSet,
-                    )
+                    // Subtle frosted stage vignette keeps pet reactions & barbells razor-crisp over bright blossoms/moons
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.surface.copy(alpha = if (palette.isLight) 0.78f else 0.74f))
+                            .border(0.75.dp, palette.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+                            .padding(3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GymCompanionBadge(
+                            companionId = companionId,
+                            mood = mood,
+                            width = 58.dp,
+                            height = 58.dp,
+                            showThemeAccessory = true,
+                        )
+                    }
                 }
+            }
+
+            if (palette.id.isAnimated) {
+                // Open window showing the active world's illustrated focal landmarks & motion
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(palette.surface.copy(alpha = if (palette.isLight) 0.92f else 0.87f))
+                    .background(palette.surface.copy(alpha = if (palette.isLight) 0.90f else 0.84f))
                     .border(1.dp, palette.border, RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -492,7 +506,7 @@ private fun LiveThemePreviewCard(
                             .weight(1f)
                             .heightIn(min = 38.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(palette.surface.copy(alpha = 0.92f))
+                            .background(palette.surface.copy(alpha = 0.90f))
                             .border(1.dp, palette.borderStrong, RoundedCornerShape(8.dp))
                             .clickable(onClick = onTestSet)
                             .padding(vertical = 8.dp),
@@ -549,11 +563,11 @@ private fun ThemeSwatchCard(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Static jewel-box 64dp cinema-frame preview (Live preview above animates the active theme)
+        // Static 76dp illustrated postcard frame (Live preview above animates the active theme)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(76.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(palette.canvas)
                 .border(1.dp, palette.borderStrong, RoundedCornerShape(8.dp)),
@@ -565,7 +579,7 @@ private fun ThemeSwatchCard(
                 modifier = Modifier.matchParentSize(),
             )
             if (isClassicStatic) {
-                // Distinct surface & input preview strip so Carbon, Pitch OLED, and Monochrome differentiate immediately
+                // Distinct surface & input preview strip so Carbon and Pitch OLED differentiate immediately
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -627,38 +641,38 @@ private fun ThemeSwatchCard(
                     }
                 }
             } else {
-                // Compact frosted mini-card tucked top-left so 70%+ of the art world stays wide open
+                // Compact translucent UI pill top-left so 80%+ of the illustrated world stays wide open
                 Row(
                     modifier = Modifier
                         .padding(6.dp)
                         .align(Alignment.TopStart)
                         .clip(RoundedCornerShape(5.dp))
-                        .background(palette.surface.copy(alpha = if (palette.isLight) 0.88f else 0.80f))
+                        .background(palette.surface.copy(alpha = if (palette.isLight) 0.86f else 0.78f))
                         .border(0.75.dp, palette.border, RoundedCornerShape(5.dp))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 5.dp, vertical = 3.5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Box(
                             modifier = Modifier
-                                .width(30.dp)
-                                .height(3.dp)
+                                .width(26.dp)
+                                .height(2.5.dp)
                                 .clip(RoundedCornerShape(2.dp))
                                 .background(palette.textPrimary.copy(alpha = 0.82f)),
                         )
                         Box(
                             modifier = Modifier
-                                .width(19.dp)
-                                .height(2.5.dp)
+                                .width(16.dp)
+                                .height(2.dp)
                                 .clip(RoundedCornerShape(2.dp))
                                 .background(palette.textSecondary.copy(alpha = 0.65f)),
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .width(16.dp)
-                            .height(8.dp)
+                            .width(13.dp)
+                            .height(7.dp)
                             .clip(RoundedCornerShape(3.dp))
                             .background(palette.accent),
                     )
@@ -684,9 +698,15 @@ private fun ThemeSwatchCard(
                     Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(palette.prAccent))
                     Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(palette.gain))
                 }
-                if (paletteId.isAnimated || paletteId.isLight) {
+                val badgeText = when {
+                    paletteId.isAnimated && paletteId.isLight -> "Live · Light"
+                    paletteId.isAnimated -> "Live"
+                    paletteId.isLight -> "Light"
+                    else -> null
+                }
+                if (badgeText != null) {
                     Text(
-                        text = if (paletteId.isLight) "Light" else "Live",
+                        text = badgeText,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.accent,
                         modifier = Modifier

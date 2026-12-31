@@ -46,10 +46,14 @@ import com.cutstepssync.ui.screens.SettingsScreen
 import com.cutstepssync.ui.screens.ThemeStudioScreen
 import com.cutstepssync.ui.theme.AmbientThemeStyle
 import com.cutstepssync.ui.theme.GymCompanionId
+import com.cutstepssync.ui.theme.RainPhysics
 import com.cutstepssync.ui.theme.RepsPaletteId
 import com.cutstepssync.ui.theme.RepsPalettes
 import com.cutstepssync.ui.theme.RepsTheme
+import com.cutstepssync.ui.theme.RepsThemeCategory
 import com.cutstepssync.ui.theme.ThemeMotionLevel
+import kotlin.math.abs
+import kotlin.math.hypot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -271,14 +275,24 @@ class DualModeAndThemesTest {
     }
 
     @Test
-    fun `all 12 palettes pass WCAG contrast ratios and keep animated, classic, and light theme metadata consistent`() {
-        assertEquals(12, RepsPaletteId.entries.size)
-        assertEquals(8, RepsPaletteId.entries.count { it.isAnimated && it.ambientStyle != AmbientThemeStyle.NONE })
-        assertEquals(1, RepsPaletteId.entries.count { it.isLight })
+    fun `all 10 palettes pass WCAG contrast ratios and legacy theme IDs migrate safely`() {
+        assertEquals(10, RepsPaletteId.entries.size)
+        assertEquals(7, RepsPaletteId.entries.count { it.isAnimated && it.ambientStyle != AmbientThemeStyle.NONE })
+        assertEquals(3, RepsPaletteId.entries.count { it.matchesCategory(RepsThemeCategory.MINIMAL) })
+        assertEquals(3, RepsPaletteId.entries.count { it.isLight })
+        assertEquals(3, RepsPaletteId.entries.count { it.matchesCategory(RepsThemeCategory.LIGHT) })
         assertTrue(RepsPaletteId.PAPER.isLight)
+        assertTrue(RepsPaletteId.SUNLIT_DUNES.isLight && RepsPaletteId.SUNLIT_DUNES.isAnimated)
+        assertTrue(RepsPaletteId.AERIAL_TIDE.isLight && RepsPaletteId.AERIAL_TIDE.isAnimated)
         assertEquals(AmbientThemeStyle.SUNLIGHT, RepsPaletteId.PAPER.ambientStyle)
-        assertEquals(RepsPaletteId.ASCII, RepsPaletteId.fromId("matrix"))
+        assertEquals(RepsPaletteId.CARBON, RepsPaletteId.fromId("monochrome"))
+        assertEquals(RepsPaletteId.ABYSSAL_DRIFT, RepsPaletteId.fromId("aurora"))
+        assertEquals(RepsPaletteId.TOKYO_RAIN, RepsPaletteId.fromId("ascii"))
+        assertEquals(RepsPaletteId.TOKYO_RAIN, RepsPaletteId.fromId("matrix"))
         assertEquals(RepsPaletteId.TOKYO_RAIN, RepsPaletteId.fromId("slate"))
+        assertEquals(RepsPaletteId.STARFIELD, RepsPaletteId.fromId("topo"))
+        assertEquals(RepsPaletteId.SUNLIT_DUNES, RepsPaletteId.fromId("ember"))
+        assertEquals(6, GymCompanionId.entries.size) // NONE + 5 pixel companions
 
         RepsPaletteId.entries.forEach { id ->
             val p = RepsPalettes.forId(id)
@@ -311,16 +325,75 @@ class DualModeAndThemesTest {
     }
 
     @Test
+    fun `Tokyo Rain physics keeps streaks collinear with velocity, fast crossing times, and impact-coupled ripples`() {
+        val width = 1080f
+        val height = 2400f
+        val topStartY = -200f
+        val waterLineY = height * 0.72f
+        var sawFalling = 0
+        var sawSplashing = 0
+
+        RainPhysics.SEEDS.forEach { seed ->
+            var matchedAtImpact = false
+            // Sample 100 time slices over 2 seconds to exercise both falling and splash phases
+            for (step in 0 until 100) {
+                val t = 10.0 + step * 0.02
+                val eval = RainPhysics.evaluateDrop(
+                    seed = seed,
+                    elapsedSec = t,
+                    width = width,
+                    height = height,
+                    topStartY = topStartY,
+                    waterLineY = waterLineY,
+                    previewMode = false,
+                )
+                assertTrue("vy must be downward", eval.vyPxPerSec > 0f)
+                assertEquals(
+                    "vx/vy ratio must equal wind slope",
+                    RainPhysics.WIND_SLOPE,
+                    eval.vxPxPerSec / eval.vyPxPerSec,
+                    1e-4f,
+                )
+                // Crossing time from top to wet street must feel brisk (~0.40s..1.25s), never floaty
+                val crossingSec = (eval.hitY - topStartY) / eval.vyPxPerSec
+                assertTrue("seed ${seed.index} crossingSec=$crossingSec out of brisk rain range", crossingSec in 0.40f..1.25f)
+
+                if (eval.isFalling) {
+                    sawFalling++
+                    val dx = eval.headX - eval.tailX
+                    val dy = eval.headY - eval.tailY
+                    val streakLen = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    val velLen = hypot(eval.vxPxPerSec.toDouble(), eval.vyPxPerSec.toDouble()).toFloat()
+                    assertTrue("streak length must be positive", streakLen > 1f)
+                    val crossSin = abs((dx * eval.vyPxPerSec - dy * eval.vxPxPerSec) / (streakLen * velLen))
+                    assertTrue("streak must be collinear with velocity vector (sin=$crossSin)", crossSin < 1e-3f)
+                }
+                if (eval.isSplashing) {
+                    sawSplashing++
+                    assertTrue("splash hitY must land on wet street", eval.hitY >= waterLineY && eval.hitY <= height)
+                    assertTrue("splashProgress in [0,1]", eval.splashProgress in 0f..1f)
+                    matchedAtImpact = true
+                }
+            }
+            if (seed.hasRipple) {
+                assertTrue("ripple-enabled seed ${seed.index} must enter splash phase within 2s", matchedAtImpact)
+            }
+        }
+        assertTrue("expected falling samples", sawFalling > 500)
+        assertTrue("expected impact-coupled splash samples", sawSplashing > 100)
+    }
+
+    @Test
     fun `theme palette, motion level, and gym companion persist in SyncPreferences and round-trip through App Config CSV`() {
         val prefs = SyncPreferences(app)
         prefs.setThemePaletteId("sakura")
         prefs.setThemeMotionLevel("vivid")
-        prefs.setGymCompanionId("iron_cat")
+        prefs.setGymCompanionId("capy_bro")
 
         val state = prefs.load()
         assertEquals("sakura", state.themePaletteId)
         assertEquals("vivid", state.themeMotionLevel)
-        assertEquals("iron_cat", state.gymCompanionId)
+        assertEquals("capy_bro", state.gymCompanionId)
 
         // Invalid values are ignored instead of corrupting preferences
         prefs.setThemePaletteId("unknown_theme")
@@ -328,26 +401,34 @@ class DualModeAndThemesTest {
         prefs.setGymCompanionId("dragon_invalid")
         assertEquals("sakura", prefs.load().themePaletteId)
         assertEquals("vivid", prefs.load().themeMotionLevel)
-        assertEquals("iron_cat", prefs.load().gymCompanionId)
+        assertEquals("capy_bro", prefs.load().gymCompanionId)
 
-        // All 12 palette IDs are accepted
+        // Legacy theme IDs migrate cleanly instead of failing
+        prefs.setThemePaletteId("aurora")
+        assertEquals("abyssal_drift", prefs.load().themePaletteId)
+
+        // All 10 palette IDs and all 6 companion IDs are accepted
         RepsPaletteId.entries.forEach { id ->
             prefs.setThemePaletteId(id.id)
             assertEquals(id.id, prefs.load().themePaletteId)
         }
+        GymCompanionId.entries.forEach { comp ->
+            prefs.setGymCompanionId(comp.id)
+            assertEquals(comp.id, prefs.load().gymCompanionId)
+        }
 
-        prefs.setThemePaletteId("aurora")
+        prefs.setThemePaletteId("sunlit_dunes")
         prefs.setThemeMotionLevel("vivid")
-        prefs.setGymCompanionId("zen_koi")
+        prefs.setGymCompanionId("capy_bro")
         assertFalse(prefs.load().guidedSessionsEnabled)
         prefs.setGuidedSessionsEnabled(true)
         assertTrue(prefs.load().guidedSessionsEnabled)
 
         val csv = RepsCsvSchemas.exportAppConfig(prefs.load(), includeSecrets = false, includeWebhookUrl = false)
         val parsed = RepsCsvSchemas.parseAppConfig(csv)
-        assertEquals("aurora", parsed.valuesByKey[RepsCsvSchemas.KEY_THEME_PALETTE])
+        assertEquals("sunlit_dunes", parsed.valuesByKey[RepsCsvSchemas.KEY_THEME_PALETTE])
         assertEquals("vivid", parsed.valuesByKey[RepsCsvSchemas.KEY_THEME_MOTION])
-        assertEquals("zen_koi", parsed.valuesByKey[RepsCsvSchemas.KEY_GYM_COMPANION])
+        assertEquals("capy_bro", parsed.valuesByKey[RepsCsvSchemas.KEY_GYM_COMPANION])
         assertEquals("true", parsed.valuesByKey[RepsCsvSchemas.KEY_GUIDED_SESSIONS])
     }
 
@@ -393,17 +474,19 @@ class DualModeAndThemesTest {
         // Motion control stays hidden on static Classic Carbon with companion Off
         assertEquals(0, composeRule.onAllNodesWithText("Vivid").fetchSemanticsNodes().size)
 
-        // Pick Iron Cat companion from the 5-up strip -> Motion control unlocks so user can control companion motion!
-        composeRule.onNodeWithText("Cat").assertIsDisplayed().performClick()
+        // Pick Bento companion from the 5-up strip -> Motion control unlocks so user can control companion motion!
+        composeRule.onNodeWithText("Bento").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(GymCompanionId.IRON_CAT, pickedCompanion)
+        // Yuzu (5th companion) is also visible above the fold
+        composeRule.onNodeWithText("Yuzu").assertIsDisplayed()
         val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
         composeRule.onNode(verticalList).performScrollToNode(hasText("Vivid"))
         composeRule.onNodeWithText("Vivid").assertIsDisplayed()
 
-        // Filter to Animated (8) and pick Kyoto Sakura (LazyColumn virtualizes below-fold items)
-        composeRule.onNode(verticalList).performScrollToNode(hasText("Animated (8)"))
-        composeRule.onNodeWithText("Animated (8)").performClick()
+        // Filter to Worlds (7) and pick Kyoto Sakura (LazyColumn virtualizes below-fold items)
+        composeRule.onNode(verticalList).performScrollToNode(hasText("Worlds (7)"))
+        composeRule.onNodeWithText("Worlds (7)").performClick()
         composeRule.waitForIdle()
         composeRule.onNode(verticalList).performScrollToNode(hasText("Kyoto Sakura"))
         composeRule.onAllNodesWithText("Kyoto Sakura").onFirst().performClick()

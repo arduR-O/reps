@@ -18,21 +18,20 @@ import androidx.compose.ui.unit.sp
 
 enum class RepsThemeCategory(val label: String) {
     ALL("All"),
-    ANIMATED("Animated"),
-    CLASSIC("Classic"),
+    WORLDS("Worlds"),
+    MINIMAL("Minimal"),
     LIGHT("Light"),
 }
 
 enum class AmbientThemeStyle {
     NONE,
     SAKURA,
-    AURORA,
-    ASCII,
-    SYNTHWAVE,
-    TOPO,
     TOKYO_RAIN,
-    EMBER,
+    SYNTHWAVE,
     STARFIELD,
+    ABYSSAL_DRIFT,
+    SUNLIT_DUNES,
+    AERIAL_TIDE,
     SUNLIGHT,
 }
 
@@ -58,10 +57,11 @@ enum class GymCompanionId(
     val tagline: String,
 ) {
     NONE("none", "None", "Off", "Minimalist · no companion"),
-    IRON_CAT("iron_cat", "Iron Cat", "Cat", "Iron Cat · lifts with every set"),
-    PIXEL_SHIBA("pixel_shiba", "Shiba", "Shiba", "Shiba · cheers on PRs"),
-    MINI_MECH("mini_mech", "Iron Bot", "Bot", "Iron Bot · curls on every set"),
-    ZEN_KOI("zen_koi", "Zen Koi", "Koi", "Zen Koi · ripples on sets"),
+    IRON_CAT("iron_cat", "Bento", "Bento", "Bento · headband cat that presses every set"),
+    PIXEL_SHIBA("pixel_shiba", "Mochi", "Mochi", "Mochi · bandana shiba that cheers PRs"),
+    MINI_MECH("mini_mech", "Byte", "Byte", "Byte · retro CRT gym bot"),
+    ZEN_KOI("zen_koi", "Sora", "Sora", "Sora · borderless swimming koi"),
+    CAPY_BRO("capy_bro", "Yuzu", "Yuzu", "Yuzu · unbothered zen capybara"),
     ;
 
     companion object {
@@ -74,35 +74,49 @@ enum class RepsPaletteId(
     val id: String,
     val label: String,
     val subtitle: String,
-    val category: RepsThemeCategory,
     val ambientStyle: AmbientThemeStyle,
     val isLight: Boolean = false,
 ) {
-    CARBON("carbon", "Carbon", "Obsidian OLED · forged copper", RepsThemeCategory.CLASSIC, AmbientThemeStyle.NONE),
-    PITCH("pitch", "Pitch OLED", "Pure black · electric teal", RepsThemeCategory.CLASSIC, AmbientThemeStyle.NONE),
-    MONOCHROME("monochrome", "Monochrome", "Graphite · titanium white", RepsThemeCategory.CLASSIC, AmbientThemeStyle.NONE),
-    SAKURA("sakura", "Kyoto Sakura", "Drifting blossoms · plum dusk", RepsThemeCategory.ANIMATED, AmbientThemeStyle.SAKURA),
-    AURORA("aurora", "Aurora", "Northern rays · arctic night", RepsThemeCategory.ANIMATED, AmbientThemeStyle.AURORA),
-    ASCII("ascii", "ASCII Wave", "Generative glyphs · phosphor", RepsThemeCategory.ANIMATED, AmbientThemeStyle.ASCII),
-    SYNTHWAVE("synthwave", "Synthwave", "Outrun grid · dusk horizon", RepsThemeCategory.ANIMATED, AmbientThemeStyle.SYNTHWAVE),
-    TOPO("topo", "Topo Alpine", "Contour rings · mossy dark", RepsThemeCategory.ANIMATED, AmbientThemeStyle.TOPO),
-    TOKYO_RAIN("tokyo_rain", "Tokyo Rain", "Parallax drizzle · midnight", RepsThemeCategory.ANIMATED, AmbientThemeStyle.TOKYO_RAIN),
-    EMBER("ember", "Ember Forge", "Bokeh sparks · molten hearth", RepsThemeCategory.ANIMATED, AmbientThemeStyle.EMBER),
-    STARFIELD("starfield", "Starfield", "Constellations · deep cosmos", RepsThemeCategory.ANIMATED, AmbientThemeStyle.STARFIELD),
-    PAPER("paper", "Daylight Paper", "Swiss alabaster · sunlit", RepsThemeCategory.LIGHT, AmbientThemeStyle.SUNLIGHT, isLight = true),
+    CARBON("carbon", "Carbon", "Obsidian OLED · copper", AmbientThemeStyle.NONE),
+    PITCH("pitch", "Pitch OLED", "Pure black · electric teal", AmbientThemeStyle.NONE),
+    PAPER("paper", "Daylight Paper", "Swiss alabaster · sunlit", AmbientThemeStyle.SUNLIGHT, isLight = true),
+    SAKURA("sakura", "Kyoto Sakura", "Cherry bough · lantern pond", AmbientThemeStyle.SAKURA),
+    TOKYO_RAIN("tokyo_rain", "Tokyo Rain", "Shinjuku rain · wet neon", AmbientThemeStyle.TOKYO_RAIN),
+    SYNTHWAVE("synthwave", "Synthwave", "Outrun highway · neon mesas", AmbientThemeStyle.SYNTHWAVE),
+    STARFIELD("starfield", "Starfield", "Milky Way · alpine observatory", AmbientThemeStyle.STARFIELD),
+    ABYSSAL_DRIFT("abyssal_drift", "Abyssal Drift", "Bioluminescent jellyfish · OLED", AmbientThemeStyle.ABYSSAL_DRIFT),
+    SUNLIT_DUNES("sunlit_dunes", "Sunlit Dunes", "Golden desert · wind pennant", AmbientThemeStyle.SUNLIT_DUNES, isLight = true),
+    AERIAL_TIDE("aerial_tide", "Aerial Tide", "Top-down turquoise surf", AmbientThemeStyle.AERIAL_TIDE, isLight = true),
     ;
 
     val isAnimated: Boolean get() = ambientStyle != AmbientThemeStyle.NONE && ambientStyle != AmbientThemeStyle.SUNLIGHT
     val hasAtmosphericBackdrop: Boolean get() = ambientStyle != AmbientThemeStyle.NONE
 
+    fun matchesCategory(filter: RepsThemeCategory): Boolean = when (filter) {
+        RepsThemeCategory.ALL -> true
+        RepsThemeCategory.WORLDS -> isAnimated
+        RepsThemeCategory.MINIMAL -> !isAnimated
+        RepsThemeCategory.LIGHT -> isLight
+    }
+
     companion object {
         val ALL_IDS: Set<String> = entries.map { it.id }.toSet()
 
-        fun fromId(raw: String?): RepsPaletteId = when (raw?.trim()?.lowercase()) {
-            "matrix" -> ASCII
-            "slate" -> TOKYO_RAIN
-            else -> entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: CARBON
+        /** Parses a current or removed legacy theme ID, returning null for unknown strings. */
+        fun parseKnownOrLegacy(raw: String?): RepsPaletteId? {
+            val normalized = raw?.trim()?.lowercase() ?: return null
+            return when (normalized) {
+                "monochrome" -> CARBON
+                "aurora" -> ABYSSAL_DRIFT
+                "ascii", "matrix", "slate" -> TOKYO_RAIN
+                "topo" -> STARFIELD
+                "ember" -> SUNLIT_DUNES
+                else -> entries.firstOrNull { it.id == normalized }
+            }
         }
+
+        /** Safely migrates removed legacy theme IDs onto their closest curated successor. */
+        fun fromId(raw: String?): RepsPaletteId = parseKnownOrLegacy(raw) ?: CARBON
     }
 }
 
@@ -186,32 +200,7 @@ object RepsPalettes {
         alertSubtle = Color(0xFF2C1219),
     )
 
-    val MONOCHROME = RepsPalette(
-        id = RepsPaletteId.MONOCHROME,
-        canvas = Color(0xFF09090B),
-        surface = Color(0xFF131317),
-        surfaceRaised = Color(0xFF1B1B21),
-        inputSurface = Color(0xFF1D1D24),
-        navBarSurface = Color(0xFF0D0D10),
-        border = Color(0xFF24242C),
-        borderStrong = Color(0xFF373743),
-        textPrimary = Color(0xFFFAFAFA),
-        textSecondary = Color(0xFFA1A1AA),
-        textMuted = Color(0xFF767681),
-        accent = Color(0xFFF4F4F5),
-        onAccent = Color(0xFF09090B),
-        accentSubtle = Color(0xFF25252C),
-        prAccent = Color(0xFFFDE047),
-        prAccentSubtle = Color(0xFF2A2610),
-        chartBlue = Color(0xFF7DD3FC),
-        chartBlueSubtle = Color(0xFF102430),
-        gain = Color(0xFF6EE7B7),
-        gainSubtle = Color(0xFF0E251B),
-        alert = Color(0xFFF87171),
-        alertSubtle = Color(0xFF2B1416),
-    )
-
-    // Rosé Pine-harmonized plum dusk: blossom pink + soft jade-sage completion + champagne gold PR
+    // Rosé Pine-harmonized plum dusk: Kyoto cherry bough + lantern pond + champagne gold PR
     val SAKURA = RepsPalette(
         id = RepsPaletteId.SAKURA,
         canvas = Color(0xFF110C18),
@@ -236,66 +225,10 @@ object RepsPalettes {
         alert = Color(0xFFFF7A90),
         alertSubtle = Color(0xFF331620),
         ambientPrimary = Color(0xFFF49AB9),
-        ambientSecondary = Color(0xFFFBD1E3),
+        ambientSecondary = Color(0xFFFFBA6B),
     )
 
-    // Arctic northern sky: refined glacial teal + ice-mint completion + warm arctic gold PR (clean Nordic triad)
-    val AURORA = RepsPalette(
-        id = RepsPaletteId.AURORA,
-        canvas = Color(0xFF060D14),
-        surface = Color(0xFF0F1924),
-        surfaceRaised = Color(0xFF172636),
-        inputSurface = Color(0xFF182838),
-        navBarSurface = Color(0xFF09121B),
-        border = Color(0xFF1F3346),
-        borderStrong = Color(0xFF304D67),
-        textPrimary = Color(0xFFF0FDFA),
-        textSecondary = Color(0xFF9FB9C9),
-        textMuted = Color(0xFF708B9E),
-        accent = Color(0xFF35D6BA),
-        onAccent = Color(0xFF041A16),
-        accentSubtle = Color(0xFF0B2A27),
-        prAccent = Color(0xFFF6CB72),
-        prAccentSubtle = Color(0xFF2B2314),
-        chartBlue = Color(0xFF60A5FA),
-        chartBlueSubtle = Color(0xFF112339),
-        gain = Color(0xFF7DD3FC),
-        gainSubtle = Color(0xFF0E2538),
-        alert = Color(0xFFFB7185),
-        alertSubtle = Color(0xFF2E141B),
-        ambientPrimary = Color(0xFF35D6BA),
-        ambientSecondary = Color(0xFFA78BFA),
-    )
-
-    // Generative ASCII Wave phosphor terminal: calm emerald + pale mint completion + CRT amber PR
-    val ASCII = RepsPalette(
-        id = RepsPaletteId.ASCII,
-        canvas = Color(0xFF050B08),
-        surface = Color(0xFF0C1812),
-        surfaceRaised = Color(0xFF14261D),
-        inputSurface = Color(0xFF15281E),
-        navBarSurface = Color(0xFF08110C),
-        border = Color(0xFF1D3829),
-        borderStrong = Color(0xFF2D543E),
-        textPrimary = Color(0xFFECFFF4),
-        textSecondary = Color(0xFF95C2A9),
-        textMuted = Color(0xFF678E78),
-        accent = Color(0xFF2FD882),
-        onAccent = Color(0xFF041C10),
-        accentSubtle = Color(0xFF0C2B1B),
-        prAccent = Color(0xFFF7C66A),
-        prAccentSubtle = Color(0xFF2E2411),
-        chartBlue = Color(0xFF56CCF2),
-        chartBlueSubtle = Color(0xFF0D2532),
-        gain = Color(0xFF7AF0B8),
-        gainSubtle = Color(0xFF0D291D),
-        alert = Color(0xFFFB7185),
-        alertSubtle = Color(0xFF2D1219),
-        ambientPrimary = Color(0xFF2FD882),
-        ambientSecondary = Color(0xFF188C54),
-    )
-
-    // Outrun dusk horizon: sunset magenta-coral + synth-cyan completion + solar gold PR
+    // Outrun dusk highway: sunset magenta-coral + synth-cyan rails + solar gold PR
     val SYNTHWAVE = RepsPalette(
         id = RepsPaletteId.SYNTHWAVE,
         canvas = Color(0xFF0B0718),
@@ -320,46 +253,18 @@ object RepsPalettes {
         alert = Color(0xFFFF6B81),
         alertSubtle = Color(0xFF341420),
         ambientPrimary = Color(0xFFFF669D),
-        ambientSecondary = Color(0xFF7C5CFF),
+        ambientSecondary = Color(0xFF4EE1F5),
     )
 
-    // Everforest-inspired alpine cartography: mossy dark + warm cream ink + sage + autumn gold PR
-    val TOPO = RepsPalette(
-        id = RepsPaletteId.TOPO,
-        canvas = Color(0xFF0D1311),
-        surface = Color(0xFF161F1C),
-        surfaceRaised = Color(0xFF202D29),
-        inputSurface = Color(0xFF22302B),
-        navBarSurface = Color(0xFF101715),
-        border = Color(0xFF293B35),
-        borderStrong = Color(0xFF3D574E),
-        textPrimary = Color(0xFFEDE6D6),
-        textSecondary = Color(0xFFAAB8AE),
-        textMuted = Color(0xFF79897F),
-        accent = Color(0xFF87C995),
-        onAccent = Color(0xFF0C1C11),
-        accentSubtle = Color(0xFF192E22),
-        prAccent = Color(0xFFE5C07B),
-        prAccentSubtle = Color(0xFF2D2719),
-        chartBlue = Color(0xFF7FB5C9),
-        chartBlueSubtle = Color(0xFF162830),
-        gain = Color(0xFFA7D88A),
-        gainSubtle = Color(0xFF1C2D1C),
-        alert = Color(0xFFE67E80),
-        alertSubtle = Color(0xFF301A1B),
-        ambientPrimary = Color(0xFF87C995),
-        ambientSecondary = Color(0xFF7FB5C9),
-    )
-
-    // Tokyo Night rainy window: deep midnight blue + neon sky blue + warm lantern gold PR
+    // Tokyo Night wet crosswalk: Shinjuku midnight + electric cyan/blue + warm lantern amber PR
     val TOKYO_RAIN = RepsPalette(
         id = RepsPaletteId.TOKYO_RAIN,
-        canvas = Color(0xFF0A0E1A),
-        surface = Color(0xFF13192B),
-        surfaceRaised = Color(0xFF1C243D),
-        inputSurface = Color(0xFF1E2742),
-        navBarSurface = Color(0xFF0D1221),
-        border = Color(0xFF253152),
+        canvas = Color(0xFF080C18),
+        surface = Color(0xFF11182A),
+        surfaceRaised = Color(0xFF1A233C),
+        inputSurface = Color(0xFF1C2641),
+        navBarSurface = Color(0xFF0B1020),
+        border = Color(0xFF243052),
         borderStrong = Color(0xFF384978),
         textPrimary = Color(0xFFEDF2FF),
         textSecondary = Color(0xFFA0B0D8),
@@ -375,39 +280,11 @@ object RepsPalettes {
         gainSubtle = Color(0xFF0F2A24),
         alert = Color(0xFFF7768E),
         alertSubtle = Color(0xFF301622),
-        ambientPrimary = Color(0xFF7AA2F7),
-        ambientSecondary = Color(0xFFBB9AF7),
+        ambientPrimary = Color(0xFF4CC9F0),
+        ambientSecondary = Color(0xFFFF5D8F),
     )
 
-    // Warm molten forge: charcoal-obsidian + glowing copper + warm jade completion + molten gold PR
-    val EMBER = RepsPalette(
-        id = RepsPaletteId.EMBER,
-        canvas = Color(0xFF0E0807),
-        surface = Color(0xFF1A110E),
-        surfaceRaised = Color(0xFF261915),
-        inputSurface = Color(0xFF281B17),
-        navBarSurface = Color(0xFF120B09),
-        border = Color(0xFF36231E),
-        borderStrong = Color(0xFF52352D),
-        textPrimary = Color(0xFFFBF5F2),
-        textSecondary = Color(0xFFC7ADA4),
-        textMuted = Color(0xFF917870),
-        accent = Color(0xFFFF8559),
-        onAccent = Color(0xFF200B04),
-        accentSubtle = Color(0xFF361A11),
-        prAccent = Color(0xFFFFCA57),
-        prAccentSubtle = Color(0xFF33260F),
-        chartBlue = Color(0xFF7CB7F5),
-        chartBlueSubtle = Color(0xFF152232),
-        gain = Color(0xFF5CE0A8),
-        gainSubtle = Color(0xFF11291F),
-        alert = Color(0xFFFF667F),
-        alertSubtle = Color(0xFF33131A),
-        ambientPrimary = Color(0xFFFF8559),
-        ambientSecondary = Color(0xFFFFCA57),
-    )
-
-    // Deep indigo cosmos: constellations + starlight periwinkle + aurora mint + star gold PR
+    // Alpine Observatory cosmos: sweeping Milky Way + periwinkle accent + star gold PR
     val STARFIELD = RepsPalette(
         id = RepsPaletteId.STARFIELD,
         canvas = Color(0xFF050710),
@@ -432,7 +309,93 @@ object RepsPalettes {
         alert = Color(0xFFFB7185),
         alertSubtle = Color(0xFF2E141D),
         ambientPrimary = Color(0xFFD6E0FF),
-        ambientSecondary = Color(0xFF8B98FF),
+        ambientSecondary = Color(0xFF7CCBFF),
+    )
+
+    // Zero-horizon bioluminescent deep ocean: pitch OLED trench + luminous jellyfish cyan + violet glow
+    val ABYSSAL_DRIFT = RepsPalette(
+        id = RepsPaletteId.ABYSSAL_DRIFT,
+        canvas = Color(0xFF00050A),
+        surface = Color(0xFF08141E),
+        surfaceRaised = Color(0xFF0E2130),
+        inputSurface = Color(0xFF102434),
+        navBarSurface = Color(0xFF040B12),
+        border = Color(0xFF153145),
+        borderStrong = Color(0xFF234D6B),
+        textPrimary = Color(0xFFECFEFF),
+        textSecondary = Color(0xFF93C5D8),
+        textMuted = Color(0xFF6394A8),
+        accent = Color(0xFF38E8D6),
+        onAccent = Color(0xFF021A18),
+        accentSubtle = Color(0xFF0A2A2D),
+        prAccent = Color(0xFFF6CB72),
+        prAccentSubtle = Color(0xFF292112),
+        chartBlue = Color(0xFF60A5FA),
+        chartBlueSubtle = Color(0xFF0F2138),
+        gain = Color(0xFF6EE7B7),
+        gainSubtle = Color(0xFF0B2720),
+        alert = Color(0xFFFB7185),
+        alertSubtle = Color(0xFF2C131B),
+        ambientPrimary = Color(0xFF38E8D6),
+        ambientSecondary = Color(0xFF8B8FFF),
+    )
+
+    // Sunlit Dunes (Journey x Alto's Odyssey): warm daylight apricot + espresso ink + Journey scarlet
+    val SUNLIT_DUNES = RepsPalette(
+        id = RepsPaletteId.SUNLIT_DUNES,
+        canvas = Color(0xFFF7ECE0),
+        surface = Color(0xFFFFFBF6),
+        surfaceRaised = Color(0xFFF0DFCD),
+        inputSurface = Color(0xFFFAF3EB),
+        navBarSurface = Color(0xFFFDF7F0),
+        border = Color(0xFFE3CBB3),
+        borderStrong = Color(0xFFC8A98A),
+        textPrimary = Color(0xFF211612),
+        textSecondary = Color(0xFF56423A),
+        textMuted = Color(0xFF624D43),
+        accent = Color(0xFFB83B28),
+        onAccent = Color(0xFFFFFFFF),
+        accentSubtle = Color(0xFFFCE5DD),
+        prAccent = Color(0xFF8C4A0B),
+        prAccentSubtle = Color(0xFFFEF0C7),
+        chartBlue = Color(0xFF2563EB),
+        chartBlueSubtle = Color(0xFFDBEAFE),
+        gain = Color(0xFF246A4F),
+        gainSubtle = Color(0xFFDEF0E7),
+        alert = Color(0xFFCC2229),
+        alertSubtle = Color(0xFFFEE2E2),
+        ambientPrimary = Color(0xFFD97736),
+        ambientSecondary = Color(0xFFC43B2B),
+        isLight = true,
+    )
+
+    // Aerial Tide (90-degree top-down coastal drone): sunlit Aegean sea-glass + turquoise + champagne sand
+    val AERIAL_TIDE = RepsPalette(
+        id = RepsPaletteId.AERIAL_TIDE,
+        canvas = Color(0xFFEBF6F7),
+        surface = Color(0xFFFAFEFF),
+        surfaceRaised = Color(0xFFDCEEEF),
+        inputSurface = Color(0xFFF1F9FA),
+        navBarSurface = Color(0xFFF5FBFC),
+        border = Color(0xFFC2DFE3),
+        borderStrong = Color(0xFF9BC4CA),
+        textPrimary = Color(0xFF0B222A),
+        textSecondary = Color(0xFF2E5460),
+        textMuted = Color(0xFF3E636E),
+        accent = Color(0xFF0B7285),
+        onAccent = Color(0xFFFFFFFF),
+        accentSubtle = Color(0xFFD6F2F5),
+        prAccent = Color(0xFF9A4D06),
+        prAccentSubtle = Color(0xFFFEF3C7),
+        chartBlue = Color(0xFF1D4ED8),
+        chartBlueSubtle = Color(0xFFDBEAFE),
+        gain = Color(0xFF147A57),
+        gainSubtle = Color(0xFFD9F3E9),
+        alert = Color(0xFFDC2626),
+        alertSubtle = Color(0xFFFEE2E2),
+        ambientPrimary = Color(0xFF149EB0),
+        ambientSecondary = Color(0xFFE4B97A),
+        isLight = true,
     )
 
     // Swiss archival paper: warm alabaster + sunlit corner wash + refined Braun terracotta + botanical sage
@@ -467,16 +430,14 @@ object RepsPalettes {
     fun forId(id: RepsPaletteId): RepsPalette = when (id) {
         RepsPaletteId.CARBON -> CARBON
         RepsPaletteId.PITCH -> PITCH
-        RepsPaletteId.MONOCHROME -> MONOCHROME
-        RepsPaletteId.SAKURA -> SAKURA
-        RepsPaletteId.AURORA -> AURORA
-        RepsPaletteId.ASCII -> ASCII
-        RepsPaletteId.SYNTHWAVE -> SYNTHWAVE
-        RepsPaletteId.TOPO -> TOPO
-        RepsPaletteId.TOKYO_RAIN -> TOKYO_RAIN
-        RepsPaletteId.EMBER -> EMBER
-        RepsPaletteId.STARFIELD -> STARFIELD
         RepsPaletteId.PAPER -> PAPER
+        RepsPaletteId.SAKURA -> SAKURA
+        RepsPaletteId.TOKYO_RAIN -> TOKYO_RAIN
+        RepsPaletteId.SYNTHWAVE -> SYNTHWAVE
+        RepsPaletteId.STARFIELD -> STARFIELD
+        RepsPaletteId.ABYSSAL_DRIFT -> ABYSSAL_DRIFT
+        RepsPaletteId.SUNLIT_DUNES -> SUNLIT_DUNES
+        RepsPaletteId.AERIAL_TIDE -> AERIAL_TIDE
     }
 }
 
@@ -508,13 +469,25 @@ object RepsColors {
         @Composable @ReadOnlyComposable
         get() = if (LocalAmbientBackdropActive.current) Color.Transparent else LocalRepsPalette.current.canvas
 
-    /** Lightly frosted surface on atmospheric themes so ambient art breathes softly behind cards. */
+    /** Softly scrimmed canvas for utility screens (Settings, Theme Studio) so stacked cards never collide with focal world art. */
+    val UtilityScreenBackground: Color
+        @Composable @ReadOnlyComposable
+        get() {
+            val palette = LocalRepsPalette.current
+            return if (LocalAmbientBackdropActive.current && palette.id.hasAtmosphericBackdrop) {
+                palette.canvas.copy(alpha = if (palette.isLight) 0.88f else 0.86f)
+            } else {
+                palette.canvas
+            }
+        }
+
+    /** Lightly frosted surface on atmospheric themes so ambient art breathes softly behind crisp readable cards. */
     val CardSurface: Color
         @Composable @ReadOnlyComposable
         get() {
             val palette = LocalRepsPalette.current
             return if (LocalAmbientBackdropActive.current && palette.id.hasAtmosphericBackdrop) {
-                palette.surface.copy(alpha = if (palette.isLight) 0.92f else 0.87f)
+                palette.surface.copy(alpha = if (palette.isLight) 0.93f else 0.90f)
             } else {
                 palette.surface
             }

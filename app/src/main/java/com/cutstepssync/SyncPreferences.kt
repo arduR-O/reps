@@ -175,11 +175,10 @@ class SyncPreferences(context: Context) {
         prefs.edit().putString(KEY_AVAILABLE_PLATES_KG, sanitized.joinToString(",")).apply()
     }
 
-    /** Persist active color palette ID if it matches a supported [RepsPaletteId]. */
+    /** Persist active color palette ID if it matches a current or migrated legacy [RepsPaletteId]. */
     fun setThemePaletteId(paletteId: String) {
-        val normalized = paletteId.trim().lowercase()
-        if (normalized !in RepsPaletteId.ALL_IDS) return
-        prefs.edit().putString(KEY_THEME_PALETTE, normalized).apply()
+        val resolved = RepsPaletteId.parseKnownOrLegacy(paletteId) ?: return
+        prefs.edit().putString(KEY_THEME_PALETTE, resolved.id).apply()
     }
 
     /** Persist ambient theme motion intensity (`off`, `subtle`, `vivid`). */
@@ -189,7 +188,7 @@ class SyncPreferences(context: Context) {
         prefs.edit().putString(KEY_THEME_MOTION, normalized).apply()
     }
 
-    /** Persist active optional gym companion (`none`, `iron_cat`, `pixel_shiba`, `mini_mech`, `zen_koi`). */
+    /** Persist active optional gym companion (`none`, `iron_cat`, `pixel_shiba`, `mini_mech`, `zen_koi`, `capy_bro`). */
     fun setGymCompanionId(companionId: String) {
         val normalized = companionId.trim().lowercase()
         if (GymCompanionId.entries.none { it.id == normalized }) return

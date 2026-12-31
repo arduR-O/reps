@@ -6,7 +6,7 @@ Offline-first Android strength, body, and sleep tracker written in Kotlin + Jetp
 
 ## Download
 
-Prebuilt APKs (~4.7 MB, Android 9+ / API 28+, no baked-in webhook credentials) are published on the [**Releases**](https://github.com/arduR-O/reps/releases/latest) page.
+Prebuilt APKs (~4.8 MB, Android 9+ / API 28+, no baked-in webhook credentials) are published on the [**Releases**](https://github.com/arduR-O/reps/releases/latest) page.
 
 ## Screenshots
 
@@ -20,16 +20,24 @@ Prebuilt APKs (~4.7 MB, Android 9+ / API 28+, no baked-in webhook credentials) a
 
 <p align="center">
   <img src="docs/screenshots/themes.png" alt="Themes and Companions Studio" width="18.5%" />
-  <img src="docs/screenshots/sakura.png" alt="Kyoto Sakura theme with Iron Cat" width="18.5%" />
-  <img src="docs/screenshots/synthwave.png" alt="Synthwave theme" width="18.5%" />
-  <img src="docs/screenshots/paper.png" alt="Daylight Paper light theme" width="18.5%" />
+  <img src="docs/screenshots/sakura.png" alt="Kyoto Sakura world with Bento" width="18.5%" />
+  <img src="docs/screenshots/tokyo_rain.png" alt="Tokyo Rain world with Byte" width="18.5%" />
+  <img src="docs/screenshots/synthwave.png" alt="Synthwave world with Bento" width="18.5%" />
+  <img src="docs/screenshots/abyssal.png" alt="Abyssal Drift world with Yuzu" width="18.5%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/dunes.png" alt="Sunlit Dunes daylight world with Yuzu" width="18.5%" />
+  <img src="docs/screenshots/tide.png" alt="Aerial Tide coastal world with Mochi" width="18.5%" />
+  <img src="docs/screenshots/starfield.png" alt="Starfield observatory world with Sora" width="18.5%" />
+  <img src="docs/screenshots/paper.png" alt="Daylight Paper light theme with Sora" width="18.5%" />
   <img src="docs/screenshots/settings.png" alt="Settings control room" width="18.5%" />
 </p>
 
 ## What it does
 
 - **Dual-mode gym-floor logging (`Log`)** — Defaults to the classic FitNotes vertical day overview (blank day with Quick Start routines, full scroll-down workout history on past days, and 1-tap `Copy workout` text export). Optionally enable **Guided Sessions** in Settings for a side-by-side exercise pager (`HorizontalPager`) with next/previous exercise switching. Direct numeric Weight (kg) and Reps (or Distance + Time) entry, day templates with min–max rep ranges (`3 × 8–12`), append-or-replace template loading, in-place exercise swap/remove with undo, customizable barbell/plate calculator, collapsed-by-default set notes, per-set clock timestamps, and Epley Est. 1RM / Max Weight / Rep PR detection. No rest timers, no swipe-to-delete, no stepper clutter.
-- **Opt-in Themes & Gym Companions (`Settings -> Themes & Companions`)** — Defaults to static dark OLED `Carbon` with companion off. Includes 12 WCAG-verified palettes (3 Classic OLED/graphite, 8 frame-paced generative animated themes: `Kyoto Sakura`, `Aurora`, `ASCII Wave`, `Synthwave`, `Topo Alpine`, `Tokyo Rain`, `Ember Forge`, `Starfield`, plus 1 light editorial theme `Daylight Paper`), 4 reactive Canvas gym companions (`Iron Cat`, `Shiba`, `Iron Bot`, `Zen Koi`), `Still` / `Subtle` / `Vivid` motion intensity with Reduce Motion & LTPO frame pacing, and 1-tap `Classic` / `Reset` with Undo.
+- **Opt-in Living Worlds & Pixel Companions (`Settings -> Themes & Companions`)** — Defaults to static dark OLED `Carbon` with companion off. Includes 10 zero-bloat WCAG-verified palettes: 3 Essentials (`Carbon`, `Pitch OLED`, `Daylight Paper`) and 7 illustrated animated worlds (`Kyoto Sakura`, `Tokyo Rain`, `Synthwave`, `Starfield`, `Abyssal Drift`, `Sunlit Dunes`, `Aerial Tide`) with velocity-aligned rain physics, RenderNode layer isolation, zero-allocation hot draw loops, and 120Hz LTPO frame pacing. Pairs with 5 `20×20` pixel-art gym companions (`Bento` Cat, `Mochi` Shiba, `Byte` CRT Bot, `Sora` Kohaku Koi, `Yuzu` Zen Capybara) featuring tap-to-pet hearts, set/PR animations, and world-reactive pixel accessories, plus `Still` / `Subtle` / `Vivid` motion intensity, Reduce Motion support, and 1-tap `Classic` / `Reset`.
 - **Training calendar (`Calendar`)** — Monthly grid with muscle-group bars, muscle filter strip, monthly summary metrics, and an expandable day preview that jumps directly into Log.
 - **Local analytics (`Stats`)** — Overview (weekly volume/sets/workouts/reps-per-set bars, 16-week consistency heatmap, cut-safe regression watch), muscle-group breakdown, filterable PR ledger, and per-exercise deep dive (Est. 1RM, Max Weight, Volume, Max Reps, Total Reps, actual 1–12RM table, lifetime summary, searchable history). All charts are custom Jetpack Compose `Canvas` with crosshair touch scrubbing and fullscreen expansion.
 - **Body & automatic sleep (`Body`)** — Daily weight (kg) with timestamp and waist (cm) check-in with a 7-day moving average chart, plus a zero-battery sleep estimator using `UsageStatsManager` screen/alarm/unlock events (including snoozed, rescheduled, and unattended ringing alarms) paired with Health Connect step confirmation, 7-day backfill/re-scan, and manual override protection.
@@ -41,8 +49,8 @@ Prebuilt APKs (~4.7 MB, Android 9+ / API 28+, no baked-in webhook credentials) a
 - **UI:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, custom `Canvas` charts and generative backdrops, pure XML adaptive vector icon
 - **Storage:** Room SQLite (`minSdk 28`, `targetSdk 35`, `compileSdk 36`)
 - **Background & Health:** WorkManager, Android Health Connect (`connect-client`), `UsageStatsManager`, OkHttp
-- **Testing:** JUnit 4, Robolectric, MockWebServer, Roborazzi headless JVM screenshot tests (181 unit tests + 53 rendered screens including `1.25x` font-scale stress cases)
-- **Packaging:** R8 minified release APK (~4.7 MB)
+- **Testing:** JUnit 4, Robolectric, MockWebServer, Roborazzi headless JVM screenshot tests (186 unit tests + 57 rendered screens including `1.25x` font-scale stress cases)
+- **Packaging:** R8 minified release APK (~4.8 MB)
 
 ## Building locally
 

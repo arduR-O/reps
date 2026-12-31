@@ -512,19 +512,26 @@ fun LogScreen(
             ) {
                 // Keep Finish in the top bar for today only (past-day finish/sync lives in the exercise ⋮ menu)
                 if (currentDaySets.isNotEmpty() && selectedDate == today) {
+                    val finishContainer = if (RepsColors.IsLight) {
+                        RepsColors.Surface.copy(alpha = 0.94f)
+                    } else {
+                        RepsColors.GainSubtle
+                    }
                     Box(
                         modifier = Modifier
                             .heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(RepsColors.GainSubtle)
-                            .border(1.dp, RepsColors.Gain.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                            .background(finishContainer)
+                            .border(1.dp, RepsColors.Gain.copy(alpha = if (RepsColors.IsLight) 0.72f else 0.55f), RoundedCornerShape(7.dp))
                             .clickable { showFinishSheet = true }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = "Finish",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (RepsColors.IsLight) FontWeight.SemiBold else MaterialTheme.typography.labelMedium.fontWeight,
+                            ),
                             color = RepsColors.Gain,
                             maxLines = 1,
                         )
@@ -1259,8 +1266,8 @@ private fun FitNotesDayOverview(
                                 } else {
                                     CompanionMood.IDLE
                                 },
-                                width = 42.dp,
-                                height = 34.dp,
+                                width = 44.dp,
+                                height = 44.dp,
                                 animate = isPageVisible,
                             )
                         }
@@ -1584,6 +1591,7 @@ private fun FitNotesDayOverview(
         }
 
         item(key = "overview_footer_actions") {
+            val footerBtnBg = RepsColors.Surface.copy(alpha = if (RepsColors.IsLight) 0.95f else 0.92f)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1593,6 +1601,7 @@ private fun FitNotesDayOverview(
                 OutlinedButton(
                     onClick = onOpenAddExercise,
                     shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = footerBtnBg),
                     border = BorderStroke(1.dp, RepsColors.BorderStrong),
                     modifier = Modifier
                         .weight(1f)
@@ -1605,6 +1614,7 @@ private fun FitNotesDayOverview(
                 OutlinedButton(
                     onClick = onOpenTemplates,
                     shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = footerBtnBg),
                     border = BorderStroke(1.dp, RepsColors.BorderStrong),
                     modifier = Modifier
                         .weight(1f)
@@ -2972,7 +2982,7 @@ private fun ExerciseSessionWorkspace(
                                 companionId = companionId,
                                 mood = resolvedCompanionMood,
                                 width = 44.dp,
-                                height = 36.dp,
+                                height = 44.dp,
                                 animate = isPageVisible,
                             )
                         }
@@ -3038,8 +3048,8 @@ private fun ExerciseSessionWorkspace(
                                 GymCompanionBadge(
                                     companionId = companionId,
                                     mood = resolvedCompanionMood,
-                                    width = 42.dp,
-                                    height = 32.dp,
+                                    width = 40.dp,
+                                    height = 40.dp,
                                     animate = isPageVisible,
                                 )
                             }
@@ -3377,8 +3387,8 @@ private fun EmptyDayState(
                     GymCompanionBadge(
                         companionId = companionId,
                         mood = CompanionMood.REST_DAY,
-                        width = 50.dp,
-                        height = 40.dp,
+                        width = 52.dp,
+                        height = 52.dp,
                         animate = isPageVisible,
                     )
                 }

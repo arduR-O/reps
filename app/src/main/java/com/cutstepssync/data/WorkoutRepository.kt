@@ -1209,9 +1209,9 @@ class WorkoutRepository(
                     }
                 }
                 RepsCsvSchemas.KEY_THEME_PALETTE -> {
-                    val normalized = value.trim().lowercase(Locale.ROOT)
-                    if (normalized in com.cutstepssync.ui.theme.RepsPaletteId.ALL_IDS) {
-                        syncPreferences.setThemePaletteId(normalized)
+                    val resolved = com.cutstepssync.ui.theme.RepsPaletteId.parseKnownOrLegacy(value)
+                    if (resolved != null) {
+                        syncPreferences.setThemePaletteId(resolved.id)
                         applied++
                     } else {
                         ignored++

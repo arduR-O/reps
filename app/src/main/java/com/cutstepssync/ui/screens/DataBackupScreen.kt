@@ -192,7 +192,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(RepsColors.ScreenBackground),
+            .background(RepsColors.UtilityScreenBackground),
     ) {
         Row(
             modifier = Modifier
@@ -743,8 +743,8 @@ private fun AppearanceHeroBanner(
                 GymCompanionBadge(
                     companionId = companionId,
                     mood = CompanionMood.IDLE,
-                    width = 42.dp,
-                    height = 34.dp,
+                    width = 44.dp,
+                    height = 44.dp,
                     animate = false,
                     onTap = onClick,
                 )
@@ -1077,7 +1077,7 @@ fun BackupDataScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(RepsColors.ScreenBackground),
+            .background(RepsColors.UtilityScreenBackground),
     ) {
         Row(
             modifier = Modifier
